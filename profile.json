@@ -1,30 +1,35 @@
 {
- "apkVer": "49920",
- "apkVersion": "49920",
- "portalKey": "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b",
- "portalKeyUuid": "213f24ac-14b7-4c03-a209-383ead1b014f",
+ "apkVer": "60291",
+ "apkVersion": "60291",
+ "portalKey": "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b",
  "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
- "sysVersion": "2026-10-21 15:40:39_28_9_4.4.146",
- "spkgVer": "2026-10-21 15:40:39_28_9_4.4.146",
+ "appId": "com.msandroid.mobile",
+ "spkgVer": "9",
+ "sysVersion": "9",
  "hosts": [
-  "eajmnp.hcgv1dt8.com",
-  "krdwvd.swcaw7qx.com"
+  "eaeylu.bvsvfb8c.com"
  ],
- "headers": {
-  "spkgVer": "2026-10-21 15:40:39_28_9_4.4.146",
-  "X-Request-Trace": "7535905e-36ef-48da-907c-91ab27e67f5b",
-  "X-Client-Meta": "a63c6a875af0a044f9c42f155dab6dbc"
- },
+ "registrationHost": "eaeylu.bvsvfb8c.com",
+ "registrationKey": "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b",
+ "note": "perfil 5.2.0 (build 60291) extraido del APK XuperFCZ-5.2.0v3 y verificado 2026-12-10: config/get, v3/snToken, v8/active, v15/getSlbInfo y v6/getLiveData responden (1036 canales). El CDN de medios exige la firma del cliente nativo (P2SP), no accesible por HTTP plano.",
  "candidates": [
+  {
+   "apkVer": "49920",
+   "apkVersion": "49920",
+   "portalKey": "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b",
+   "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
+   "hosts": [
+    "eajmnp.hcgv1dt8.com",
+    "krdwvd.swcaw7qx.com"
+   ],
+   "note": "perfil anterior (2026-12-02): el portal ya rechaza su clave con portal200001"
+  },
   {
    "apkVer": "43404",
    "apkVersion": "43665",
    "portalKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
    "reserve1": "415a7a38593161756952496a4c774b665541477051513d3d",
-   "sysVersion": "2022-05-25 14:15:32_28_9_4.19.71+",
-   "spkgVer": "2022-05-25 14:15:32_28_9_4.19.71+",
-   "note": "perfil heredado, verificado 2026-12-02"
+   "note": "perfil heredado (2022)"
   }
- ],
- "note": "perfil x1x 4.99.3 (build 49920), verificado 2026-12-02; conserva el perfil heredado como candidato"
+ ]
 }
