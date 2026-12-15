@@ -1,0 +1,46 @@
+{
+  "market": {
+    "com.android.mgstv": {
+      "md5": "2dc2ab25978eca04aef093ec479b8a24",
+      "versionName": "4.99.20",
+      "versionCode": "49920",
+      "status": "baseline",
+      "note": "Línea base tomada del market al instalar el sistema; el workflow solo descarga cuando cambia el md5."
+    },
+    "com.android.msandroid": {
+      "md5": "e472e9cc39a3c634d9e20f2f62c102d8",
+      "versionName": "4.24.1",
+      "versionCode": "42401",
+      "status": "baseline"
+    },
+    "com.msandroid.mobile": {
+      "md5": "27717a815201a5f43751c17d6f5a3e7e",
+      "versionName": "6.8.1",
+      "versionCode": "60801",
+      "status": "baseline"
+    },
+    "com.interactive.brasiliptv": {
+      "md5": "e9230722fb79f9aa05078b3423803005",
+      "versionName": "5.53.1",
+      "versionCode": "55301",
+      "status": "baseline"
+    },
+    "com.google.android.youtube.tvpremium12": {
+      "md5": "2d77bd909d7416eff21b4dd5aed90bac",
+      "versionName": "4.99.3",
+      "versionCode": "49903",
+      "status": "baseline"
+    }
+  },
+  "mihogar": {
+    "etag": "\"6b1c1b10-6793add\"",
+    "last_modified": "Fri, 11 Dec 2026 15:47:28 GMT",
+    "length": 108608221,
+    "final_url": "",
+    "md5": "a803137f46cef98f54b3cb5a6e29dd59",
+    "versionName": "4.35.1",
+    "versionCode": "43501",
+    "status": "baseline",
+    "note": "Huella de ultima.apk (Mi Hogar) verificada manualmente 2026-12-15: byte-idéntica a la instalada en MuMu y funcional (portal masnew)."
+  }
+}

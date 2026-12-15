@@ -1,0 +1,93 @@
+name: Actualizar perfil
+
+# Vigila el updater propio de Mi Hogar (ultima.apk) por ETag/longitud; si cambia,
+# descarga al runner,
+# extrae candidatos (clave/build), los verifica contra el portal real y SOLO
+# publica el nuevo profile.json si la cadena completa responde.
+# Si nada verifica (p. ej. APK empaquetado sin material), no toca el perfil
+# vigente y abre una Issue con el diagnóstico (caso B: emulador/Frida).
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "URL directa de una APK nueva (vacío = sondear Mi Hogar ultima.apk)"
+        required: false
+        default: ""
+      force_download:
+        description: "Descargar aunque el md5 no haya cambiado (reintento manual)"
+        type: boolean
+        default: false
+      dry_run:
+        description: "No escribir ni publicar nada; solo informar"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: actualizar-perfil
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Detectar, extraer, verificar (y preparar el perfil nuevo)
+        id: actualizar
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          FORCE: ${{ inputs.force_download }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          ARGS=""
+          if [ -n "$APK_URL" ]; then ARGS="$ARGS --apk-url $APK_URL"; else ARGS="$ARGS --source mihogar"; fi
+          if [ "$FORCE" = "true" ]; then ARGS="$ARGS --force-download"; fi
+          if [ "$DRY" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          python scripts/actualizar_perfil.py $ARGS | tee actualizar.log
+      - name: Publicar profile.json verificado
+        if: success() && steps.actualizar.outcome == 'success' && inputs.dry_run != true
+        run: |
+          if git diff --quiet -- profile.json state.json; then
+            echo "Sin cambios que publicar."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add profile.json state.json
+          git commit -m "perfil: actualización automática verificada contra el portal"
+          git push
+          echo "Publicado. Pages tardará ~1 minuto en servir el nuevo profile.json."
+      - name: Abrir Issue si no se pudo verificar ningún candidato
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          EXISTE=$(gh issue list --search "in:title \"rotación del portal sin candidato verificable\" state:open" --json number --jq length)
+          if [ "$EXISTE" = "0" ]; then
+            gh issue create \
+              --title "⚠️ Rotación del portal sin candidato verificable" \
+              --body "El workflow **Actualizar perfil** encontró material nuevo (o una rotación) pero ningún candidato superó la verificación contra el portal. **No se ha tocado profile.json.**
+
+          Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          \`\`\`
+          $(tail -n 60 actualizar.log)
+          \`\`\`
+
+          Si el APK está empaquetado, toca el caso B de la skill xuper-cleanup (emulador con root + volcado de memoria, o Frida) y luego publicar el candidato a mano con \`scripts/actualizar_perfil.py --apk <ruta>\` ejecutado en local.
+
+Nota Mi Hogar: la clave runtime vigente se deriva de la constante UUID del framework (k2.b.g); si el portal la retira para registro (portal200001) pero el perfil vigente sigue verificando, el workflow lo reverifica y no publica cambios."
+          else
+            echo "Ya hay una Issue abierta sobre esta rotación; se omite duplicar."
+          fi
