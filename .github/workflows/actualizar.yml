@@ -87,7 +87,7 @@ jobs:
 
           Si el APK está empaquetado, toca el caso B de la skill xuper-cleanup (emulador con root + volcado de memoria, o Frida) y luego publicar el candidato a mano con \`scripts/actualizar_perfil.py --apk <ruta>\` ejecutado en local.
 
-Nota Mi Hogar: la clave runtime vigente se deriva de la constante UUID del framework (k2.b.g); si el portal la retira para registro (portal200001) pero el perfil vigente sigue verificando, el workflow lo reverifica y no publica cambios."
+          Nota Mi Hogar: la clave runtime vigente se deriva de la constante UUID del framework (k2.b.g); si el portal la retira para registro (portal200001) pero el perfil vigente sigue verificando, el workflow lo reverifica y no publica cambios."
           else
             echo "Ya hay una Issue abierta sobre esta rotación; se omite duplicar."
           fi
