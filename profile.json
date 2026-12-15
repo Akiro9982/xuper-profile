@@ -1,35 +1,44 @@
 {
- "apkVer": "60291",
- "apkVersion": "60291",
- "portalKey": "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b",
- "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
- "appId": "com.msandroid.mobile",
- "spkgVer": "9",
- "sysVersion": "9",
- "hosts": [
-  "eaeylu.bvsvfb8c.com"
- ],
- "registrationHost": "eaeylu.bvsvfb8c.com",
- "registrationKey": "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b",
- "note": "perfil 5.2.0 (build 60291) extraido del APK XuperFCZ-5.2.0v3 y verificado 2026-12-10: config/get, v3/snToken, v8/active, v15/getSlbInfo y v6/getLiveData responden (1036 canales). El directo reproduce tambien por HTTP plano con sesion fresca (m3u8 200 y primer segmento 206 con sync 0x47); el P2SP nativo no es necesario. Los 401/403 de pruebas manuales previas eran de sesion/auth, no del CDN.",
- "candidates": [
-  {
-   "apkVer": "49920",
-   "apkVersion": "49920",
-   "portalKey": "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b",
-   "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
-   "hosts": [
-    "eajmnp.hcgv1dt8.com",
-    "krdwvd.swcaw7qx.com"
-   ],
-   "note": "perfil anterior (2026-12-02): el portal ya rechaza su clave con portal200001"
-  },
-  {
-   "apkVer": "43404",
-   "apkVersion": "43665",
-   "portalKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
-   "reserve1": "415a7a38593161756952496a4c774b665541477051513d3d",
-   "note": "perfil heredado (2022)"
-  }
- ]
+  "apkVer": "43404",
+  "apkVersion": "49902",
+  "portalKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+  "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
+  "appId": "com.android.msandroid",
+  "spkgVer": "2026-11-18 18:04:33_35_15_6.1.90-perf+",
+  "sysVersion": "2026-11-18 18:04:33_35_15_6.1.90-perf+",
+  "hosts": [
+    "brkhzs.udigkkrc.com",
+    "fuxok.nguvmqhpk.com"
+  ],
+  "registrationHost": "brkhzs.udigkkrc.com",
+  "registrationKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+  "note": "perfil clasico TV verificado contra el portal el 2026-12-15: cabecera apkVer 43404 + apkVersion 49902 + clave derivada del PORTAL_KEY del manifest de un APK en funcionamiento (host brkhzs.udigkkrc.com): v3/snToken, v8/active, v15/getSlbInfo, v6/getLiveData (1036 canales) y VOD responden. El perfil movil 5.2.0 (60291) fue retirado por el portal (portal200001 en v3/snToken).",
+  "candidates": [
+    {
+      "apkVer": "60291",
+      "apkVersion": "60291",
+      "portalKey": "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b",
+      "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
+      "appId": "com.msandroid.mobile",
+      "spkgVer": "9",
+      "sysVersion": "9",
+      "hosts": [
+        "eaeylu.bvsvfb8c.com"
+      ],
+      "registrationHost": "eaeylu.bvsvfb8c.com",
+      "registrationKey": "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b",
+      "note": "perfil movil 5.2.0 retirado el 2026-12-15 (portal200001); verificado el 2026-12-10 con 1036 canales"
+    },
+    {
+      "apkVer": "49920",
+      "apkVersion": "49920",
+      "portalKey": "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b",
+      "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
+      "hosts": [
+        "eajmnp.hcgv1dt8.com",
+        "krdwvd.swcaw7qx.com"
+      ],
+      "note": "perfil anterior (2026-12-02): el portal ya rechaza su clave con portal200001"
+    }
+  ]
 }
