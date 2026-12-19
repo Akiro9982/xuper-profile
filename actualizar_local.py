@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,10 +31,65 @@ SCRIPT = ROOT / "scripts" / "actualizar_perfil.py"
 PROFILE = "profile.json"
 STATE = "state.json"
 
+_GIT_CACHE: list[str | None] = []
+
+
+class GitNotFound(RuntimeError):
+    """No se encontró git.exe en este PC."""
+
+
+def common_git_paths() -> list[str]:
+    """Rutas habituales de Git para Windows."""
+    paths: list[str] = []
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+        base = os.environ.get(env)
+        if base:
+            paths.append(str(Path(base) / "Git" / "cmd" / "git.exe"))
+            paths.append(str(Path(base) / "Git" / "bin" / "git.exe"))
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        paths.append(str(Path(local) / "Programs" / "Git" / "cmd" / "git.exe"))
+        paths.append(str(Path(local) / "Programs" / "Git" / "bin" / "git.exe"))
+        # Git incluido en GitHub Desktop y en el paquete de Freebuff.
+        desktop = Path(local) / "GitHubDesktop"
+        if desktop.is_dir():
+            for app in sorted(desktop.glob("app-*"), reverse=True):
+                paths.append(str(app / "resources" / "app" / "git" / "cmd" / "git.exe"))
+        for rel in ("resources/git/ucrt64/bin/git.exe", "resources/git/bin/git.exe",
+                    "resources/git/cmd/git.exe"):
+            paths.append(str(Path(local) / "Programs" / "@codebufffreebuff-desktop" / rel))
+    for fixed in (r"C:\Program Files\Git\cmd\git.exe",
+                  r"C:\Program Files\Git\bin\git.exe",
+                  r"C:\Program Files (x86)\Git\cmd\git.exe"):
+        if fixed not in paths:
+            paths.append(fixed)
+    return paths
+
+
+def find_git() -> str | None:
+    """Busca git.exe en el PATH y, si no está, en las rutas comunes de Windows."""
+    if _GIT_CACHE:
+        return _GIT_CACHE[0]
+    exe = shutil.which("git")
+    if not exe:
+        for candidate in common_git_paths():
+            if Path(candidate).is_file():
+                exe = candidate
+                break
+    _GIT_CACHE.append(exe)
+    return exe
+
+
+def git_exe() -> str:
+    exe = find_git()
+    if not exe:
+        raise GitNotFound("git")
+    return exe
+
 
 def run_git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", *args],
+        [git_exe(), *args],
         cwd=str(ROOT),
         text=True,
         capture_output=True,
@@ -45,7 +101,10 @@ def run_git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 def changed(path: str) -> bool:
     """True si el archivo tiene cambios (modificado o nuevo) en git."""
-    r = run_git("status", "--porcelain", "--", path)
+    try:
+        r = run_git("status", "--porcelain", "--", path)
+    except FileNotFoundError as e:
+        raise GitNotFound("git") from e
     return bool(r.stdout.strip())
 
 
@@ -79,8 +138,8 @@ def commit_and_push(files: list[str], message: str) -> bool:
         run_git(*git_identity_args(), "commit", "-m", message)
         print(f"Commit hecho: {message}")
         run_git("push", "origin", "main")
-    except subprocess.CalledProcessError as e:
-        detail = (e.stderr or e.stdout or "").strip()
+    except (subprocess.CalledProcessError, GitNotFound) as e:
+        detail = (getattr(e, "stderr", "") or getattr(e, "stdout", "") or str(e) or "").strip()
         print(f"ERROR: git falló al publicar en main. {detail}")
         return False
     print("Push a main completado.")
@@ -125,8 +184,23 @@ def main() -> int:
         return 1
 
     rc = proc.returncode
-    profile_changed = changed(PROFILE)
-    state_changed = changed(STATE)
+
+    if not find_git():
+        print("\n== Resumen ==")
+        print("AVISO: no se encontró git.exe en este PC (ni en el PATH ni en las rutas")
+        print("habituales de Git para Windows).")
+        print("El perfil local ya se procesó, pero no se pudo comprobar ni publicar en main.")
+        print("Instala Git para Windows o agrega git.exe al PATH y vuelve a ejecutar.")
+        return 1 if rc == 1 else 0
+
+    try:
+        profile_changed = changed(PROFILE)
+        state_changed = changed(STATE)
+    except GitNotFound:
+        print("\n== Resumen ==")
+        print("AVISO: git.exe no se pudo ejecutar. El perfil local ya se procesó,")
+        print("pero no se pudo comprobar ni publicar en main.")
+        return 1 if rc == 1 else 0
 
     print("\n== Resumen ==")
     if rc == 0:

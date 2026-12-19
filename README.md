@@ -17,6 +17,10 @@ retiraron.
   push a `main`. Si no cambió nada, no hace commit.
 - **`actualizar_local.bat`**: doble clic para ejecutarlo; sirve para el
   Programador de tareas de Windows.
+- **Búsqueda de git**: el script busca `git.exe` en el `PATH` y, si no está,
+  en las rutas habituales de Windows (Program Files, `%LOCALAPPDATA%`,
+  GitHub Desktop y el git incluido en Freebuff). Si no lo encuentra, avisa y
+  termina sin error grave: el perfil ya quedó verificado en local.
 
 Códigos de salida del script base: `0` verificado o sin cambios, `1` fallo
 determinista, `2` APK sin material nuevo, `3` fallo pasajero (se reintenta).
