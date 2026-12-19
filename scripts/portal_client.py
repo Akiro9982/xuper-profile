@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -135,11 +136,30 @@ class Identity:
         return cls(mac=mac, android_id=secrets.token_hex(8))
 
 
+_OPENER = None
+_OPENER_PROXY = None
+
+
+def _opener():
+    """Abre conexiones; si PORTAL_PROXY está definido, sale por ese proxy HTTP(S).
+
+    Algunos portales bloquean por región las IP de datacenter (GitHub Actions
+    devuelve portal100024); con PORTAL_PROXY se usa una salida de región válida.
+    """
+    global _OPENER, _OPENER_PROXY
+    proxy = (os.environ.get("PORTAL_PROXY") or "").strip()
+    if proxy != _OPENER_PROXY:
+        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy}) if proxy else None
+        _OPENER = urllib.request.build_opener(handler) if handler else urllib.request.build_opener()
+        _OPENER_PROXY = proxy
+    return _OPENER
+
+
 def _http(method: str, url: str, headers: dict, body: bytes | None = None,
           timeout: int = 30) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _opener().open(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()

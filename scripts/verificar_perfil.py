@@ -6,7 +6,8 @@ Uso:
   python scripts/verificar_perfil.py --url https://akiro9982.github.io/xuper-profile/profile.json
   python scripts/verificar_perfil.py --profile profile.json --fast   # solo config/get
 
-Salida: 0 = perfil válido · 1 = inválido (el mensaje dice en qué paso y con qué código).
+Salida: 0 = perfil válido · 1 = inválido (el mensaje dice en qué paso y con qué código)
+· 3 = no concluyente por error pasajero (portal100024, red o HTTP 5xx; reintentar).
 Nunca escribe nada: solo lee el perfil y sondea el portal con un terminal desechable.
 """
 from __future__ import annotations
@@ -53,6 +54,9 @@ def main() -> int:
         summary = client.verify_full(min_channels=args.min_channels,
                                      check_stream=not args.no_stream)
     except PortalError as e:
+        if e.transient:
+            print(f"INCONCLUSO (fallo pasajero): {e.code} {e.message}")
+            return 3
         print(f"FALLO: {e.code} {e.message}")
         return 1
     except Exception as e:  # red, timeout, JSON roto…

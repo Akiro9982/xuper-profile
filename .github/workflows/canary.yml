@@ -29,11 +29,27 @@ jobs:
         run: pip install -r requirements.txt
       - name: Verificar el perfil publicado en Pages
         id: verificar
+        env:
+          PORTAL_PROXY: ${{ secrets.PORTAL_PROXY }}
         run: |
           set -o pipefail
+          set +e
           python scripts/verificar_perfil.py \
             --url https://akiro9982.github.io/xuper-profile/profile.json \
             | tee canario.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" = "3" ]; then
+            echo "::warning::Canario no concluyente: el portal rechazó por región/red (portal100024). Se reintentará en el próximo run."
+            {
+              echo ""
+              echo "## ⏳ Canario no concluyente (fallo pasajero)"
+              echo "El portal rechazó la verificación por región/red (portal100024). No se abre Issue; el próximo run reintenta."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit "$RC"
       - name: Abrir Issue si el perfil ya no sirve
         if: failure() && steps.verificar.outcome == 'failure'
         env:
@@ -67,7 +83,7 @@ jobs:
             echo "Ya hay una Issue abierta sobre este fallo; se omite duplicar."
           fi
       - name: Cerrar Issue si el perfil volvió a verificar
-        if: success() && steps.verificar.outcome == 'success'
+        if: success() && steps.verificar.outcome == 'success' && steps.verificar.outputs.rc == '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

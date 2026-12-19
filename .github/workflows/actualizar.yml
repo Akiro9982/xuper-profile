@@ -49,6 +49,7 @@ jobs:
           APK_URL: ${{ inputs.apk_url }}
           FORCE: ${{ inputs.force_download }}
           DRY: ${{ inputs.dry_run }}
+          PORTAL_PROXY: ${{ secrets.PORTAL_PROXY }}
         run: |
           set -o pipefail
           ARGS=""
