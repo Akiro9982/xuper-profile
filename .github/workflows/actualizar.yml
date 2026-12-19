@@ -55,9 +55,23 @@ jobs:
           if [ -n "$APK_URL" ]; then ARGS="$ARGS --apk-url $APK_URL"; else ARGS="$ARGS --source mihogar --fallback-market"; fi
           if [ "$FORCE" = "true" ]; then ARGS="$ARGS --force-download"; fi
           if [ "$DRY" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          set +e
           python scripts/actualizar_perfil.py $ARGS 2>&1 | tee actualizar.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" = "3" ]; then
+            echo "::warning::Fallo pasajero (red/región): se reintentará en el próximo run; la línea base no avanza."
+            {
+              echo ""
+              echo "## ⏳ Fallo pasajero: pendiente de reintento"
+              echo "El portal rechazó la verificación por red/región (portal100024). No se ha tocado profile.json; el próximo run reintenta la huella."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit "$RC"
       - name: Publicar cambios verificados
-        if: success() && steps.actualizar.outcome == 'success' && inputs.dry_run != true
+        if: success() && steps.actualizar.outcome == 'success' && steps.actualizar.outputs.rc == '0' && inputs.dry_run != true
         run: |
           if git diff --quiet -- profile.json state.json; then
             echo "Sin cambios que publicar."
@@ -80,7 +94,7 @@ jobs:
           git push
           echo "Publicado. Pages tardará ~1 minuto en servir el nuevo profile.json."
       - name: Registrar estado si el fallo es determinista
-        if: failure() && inputs.dry_run != true
+        if: failure() && steps.actualizar.outcome == 'failure' && inputs.dry_run != true
         run: |
           # Solo se avanza la línea base tras clasificar «sin material» o un
           # rechazo determinista. Un fallo pasajero (red/región) no se guarda.
@@ -103,10 +117,21 @@ jobs:
           git commit -m "estado: huella de Mi Hogar descartada (${STATUS})"
           git push
       - name: Abrir Issue si no se pudo verificar ningún candidato
-        if: failure()
+        if: failure() && steps.actualizar.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$(gh api repos/${{ github.repository }} --jq .has_issues)" != "true" ]; then
+            echo "::warning::El repositorio tiene las Issues deshabilitadas; el diagnóstico queda en el resumen del run."
+            {
+              echo ""
+              echo "## ⚠️ Ningún candidato verificó (Issues deshabilitadas)"
+              echo '```'
+              tail -n 120 actualizar.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           EXISTE=$(gh issue list --search "in:title \"rotación del portal sin candidato verificable\" state:open" --json number --jq length)
           if [ "$EXISTE" = "0" ]; then
             gh issue create \
@@ -130,12 +155,16 @@ jobs:
             echo "Ya hay una Issue abierta sobre esta rotación; se omite duplicar."
           fi
       - name: Cerrar Issue si el perfil volvió a verificar
-        if: success() && steps.actualizar.outcome == 'success' && inputs.dry_run != true
+        if: success() && steps.actualizar.outcome == 'success' && steps.actualizar.outputs.rc == '0' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! grep -qE "## ✅ (Perfil actualizado|Perfil vigente reverificado)" actualizar.log; then
             echo "Este run no verificó el perfil; no se cierran Issues."
+            exit 0
+          fi
+          if [ "$(gh api repos/${{ github.repository }} --jq .has_issues)" != "true" ]; then
+            echo "Issues deshabilitadas; no hay nada que cerrar."
             exit 0
           fi
           for N in $(gh issue list --search "in:title \"rotación del portal sin candidato verificable\" state:open" --json number --jq '.[].number'); do

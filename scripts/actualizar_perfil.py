@@ -23,8 +23,10 @@ Flujo:
     y avanza la línea base.
  6. Solo si la cadena completa pasa, escribe el nuevo profile.json (salvo
     --dry-run) fusionando con el anterior y dejando las claves viejas como
-    candidatas. Si nada pasa: no toca profile.json y sale con código != 0
-    para que el workflow abra una Issue.
+    candidatas. Si nada pasa: no toca profile.json. Códigos de salida:
+    0 = verificado/sin cambios, 2 = APK sin material nuevo, 1 = fallo
+    determinista (el workflow abre una Issue), 3 = fallo pasajero pendiente
+    de reintento (el workflow no lo marca como error).
 
 Uso local:
   python scripts/actualizar_perfil.py --apk C:\\ruta\\nueva.apk --dry-run
@@ -500,7 +502,7 @@ def main() -> int:
         record_state(state, args, market_entry, mihogar_entry,
                      "pendiente_reintento" if transient_failure else "rechazado",
                      advance=not transient_failure)
-        return 1
+        return 3 if transient_failure else 1
 
     # Si el ganador es el perfil vigente (p. ej. ganó el incumbente tras
     # fallar el material nuevo), no se reescribe nada: sin churn diario.
