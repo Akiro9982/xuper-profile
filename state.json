@@ -33,14 +33,11 @@
     }
   },
   "mihogar": {
-    "etag": "\"6b1c1b10-6793add\"",
-    "last_modified": "Fri, 11 Dec 2026 15:47:28 GMT",
-    "length": 108608221,
-    "final_url": "",
-    "md5": "a803137f46cef98f54b3cb5a6e29dd59",
-    "versionName": "4.35.1",
-    "versionCode": "43501",
-    "status": "baseline",
-    "note": "Huella de ultima.apk (Mi Hogar) verificada manualmente 2026-12-15: byte-idéntica a la instalada en MuMu y funcional (portal masnew)."
+    "etag": "\"6b262551-679fadd\"",
+    "last_modified": "Sat, 19 Dec 2026 06:33:53 GMT",
+    "length": 108657373,
+    "final_url": "https://mitvhogar.com/tvp/MiHogarTV2-3.7f.apk",
+    "md5": "c59f7708c26d694f9f967ddfe0c5459a",
+    "status": "sin_verificar"
   }
 }
