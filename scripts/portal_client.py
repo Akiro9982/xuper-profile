@@ -40,13 +40,15 @@ HARDWARE = dict(hardwareInfo="Samsung", model="SM-S908N", product="b0qksx", cpu=
 
 
 class PortalError(Exception):
-    def __init__(self, code: str, message: str = "", transient: bool | None = None):
+    def __init__(self, code: str, message: str = "", transient: bool | None = None,
+                 retry_after: float = 0.0):
         super().__init__(f"{code} {message}".strip())
         self.code = str(code)
         self.message = message
         if transient is None:
             transient = _is_transient_code(self.code)
         self.transient = bool(transient)
+        self.retry_after = float(retry_after or 0.0)
 
     @property
     def retired(self) -> bool:
@@ -138,6 +140,18 @@ class Identity:
 
 _OPENER = None
 _OPENER_PROXY = None
+# Última petición a cualquier host del portal (ritmo compartido entre clientes).
+_LAST_REQUEST = 0.0
+
+
+def _parse_retry_after(value: str | None) -> float:
+    """Retry-After en segundos (número). Si no es número, devuelve 0."""
+    if not value:
+        return 0.0
+    try:
+        return max(0.0, float(value.strip()))
+    except ValueError:
+        return 0.0
 
 
 def _opener():
@@ -155,14 +169,24 @@ def _opener():
     return _OPENER
 
 
-def _http(method: str, url: str, headers: dict, body: bytes | None = None,
-          timeout: int = 30) -> tuple[int, bytes]:
+def _http_full(method: str, url: str, headers: dict, body: bytes | None = None,
+               timeout: int = 30) -> tuple[int, bytes, dict]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with _opener().open(req, timeout=timeout) as r:
-            return r.status, r.read()
+            return r.status, r.read(), dict(r.headers.items())
     except urllib.error.HTTPError as e:
-        return e.code, e.read()
+        try:
+            hdrs = dict(e.headers.items()) if e.headers else {}
+        except Exception:
+            hdrs = {}
+        return e.code, e.read(), hdrs
+
+
+def _http(method: str, url: str, headers: dict, body: bytes | None = None,
+          timeout: int = 30) -> tuple[int, bytes]:
+    status, raw, _hdrs = _http_full(method, url, headers, body, timeout)
+    return status, raw
 
 
 def _decrypt_data(root: dict, key: str) -> dict:
@@ -193,10 +217,16 @@ class PortalClient:
         self._data_host = cand.hosts[0] if cand.hosts else ""
 
     def _wait(self):
-        dt = time.monotonic() - self._last
-        if self.spacing and dt < self.spacing:
-            time.sleep(self.spacing - dt)
-        self._last = time.monotonic()
+        if self.spacing:
+            global _LAST_REQUEST
+            now = time.monotonic()
+            last = max(self._last, _LAST_REQUEST)
+            dt = now - last
+            if dt < self.spacing:
+                time.sleep(self.spacing - dt)
+                now = time.monotonic()
+            self._last = now
+            _LAST_REQUEST = now
 
     # -- transporte ------------------------------------------------------
     def _post(self, host: str, path: str, body_json: str, key: str,
@@ -204,13 +234,19 @@ class PortalClient:
         self._wait()
         body = body_json if raw else body_json
         try:
-            status, raw_body = _http("POST", f"https://{host}{path}",
-                                     self.c.headers(apk_ver), body.encode("utf-8"))
+            status, raw_body, hdrs = _http_full("POST", f"https://{host}{path}",
+                                                self.c.headers(apk_ver), body.encode("utf-8"))
         except Exception as e:
             raise PortalError("red", f"{type(e).__name__} en {host}{path}: {e}",
                               transient=True) from e
         if status not in (200, 201):
-            raise PortalError(str(status), f"HTTP {status} en {host}{path}")
+            retry_after = 0.0
+            for k, v in hdrs.items():
+                if k.lower() == "retry-after":
+                    retry_after = _parse_retry_after(v)
+                    break
+            raise PortalError(str(status), f"HTTP {status} en {host}{path}",
+                              retry_after=retry_after)
         text = raw_body.decode("utf-8", "replace")
         try:
             root = json.loads(text)
@@ -434,11 +470,15 @@ class PortalClient:
                     last = e
                     if e.retired or not e.transient:
                         raise
+                    wait = max(retry_wait, min(e.retry_after, 60.0))
                     if attempt < retries:
                         self.log(f"  error pasajero {e.code} en {data_host}; "
-                                 f"reintento {attempt + 1}/{retries} en {retry_wait}s")
-                        time.sleep(retry_wait)
+                                 f"reintento {attempt + 1}/{retries} en {wait:g}s")
+                        if wait > 0:
+                            time.sleep(wait)
                     elif idx + 1 < len(pairs):
+                        if wait > 0:
+                            time.sleep(wait)
                         self.log(f"  {data_host} sigue rechazando ({e.code}); "
                                  f"probando host {pairs[idx + 1][1]}")
         if last is not None:

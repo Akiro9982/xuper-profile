@@ -21,6 +21,22 @@ retiraron.
 Códigos de salida del script base: `0` verificado o sin cambios, `1` fallo
 determinista, `2` APK sin material nuevo, `3` fallo pasajero (se reintenta).
 
+Flujo de verificación (detalle en [`docs/portal.md`](docs/portal.md)):
+
+1. `HEAD` a `ultima.apk`; si la huella no cambió y no hay nada pendiente, no
+   se descarga ni se sondea el portal.
+2. Se extraen claves y builds del APK. Si no hay material nuevo, no se sondea
+   (salida 2).
+3. Candidatos en serie, con el perfil vigente primero. Por cada uno se hace
+   la sonda barata `config/get`; en cuanto pasa, se verifica la cadena
+   completa (`v3/snToken`, `v8/active`, `getSlbInfo`, `getLiveData`, stream)
+   de inmediato y se detiene si funciona. Si falla, sigue con el siguiente.
+4. Peticiones en serie con espera de 1.2 s entre sondas y 2 s en la cadena
+   completa; se respeta `Retry-After` en HTTP 429 y se reintenta ante fallos
+   pasajeros (`portal100024`, red, 5xx) cambiando de host.
+5. Si nada verifica, se reverifica el perfil vigente sin repetir pruebas ya
+   hechas en la misma ejecución.
+
 Estado de líneas base: `state.json`, sección `mihogar` (huella de
 `ultima.apk`) y `market` (md5 por paquete). El script registra la primera
 versión vista sin descargar nada; descarga solo al detectar cambio.

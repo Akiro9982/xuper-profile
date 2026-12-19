@@ -11,12 +11,15 @@ Flujo:
     las claves extraídas ya son conocidas o están retiradas, informa «APK sin
     material nuevo» (caso B) sin sondear el portal; con --fallback-market prueba
     entonces el market.
- 4. Verifica cada candidato contra el portal real: primero `config/get`
-    (barato, no crea cuenta) y, para los primeros que pasen (o los 3 primeros
-    si config/get no responde en ningún grupo), la cadena completa con
-    reintentos ante errores pasajeros (portal100024, red, HTTP 5xx) y cambio
-    de host. Las claves retiradas (portal200001) se descartan y se guardan en
-    la lista negra `retiredKeys` de state.json.
+ 4. Verifica cada candidato contra el portal real en serie: primero
+    `config/get` (barato, no crea cuenta) y, en cuanto uno pasa, la cadena
+    completa de inmediato; si funciona se detiene sin probar más candidatos.
+    Si la cadena falla, sigue con el siguiente candidato que pase config/get.
+    Si ninguno pasa config/get, prueba la cadena en los 3 primeros (el perfil
+    vigente va primero). Reintenta ante errores pasajeros (portal100024, red,
+    HTTP 5xx/429 con Retry-After) y cambia de host. Las claves retiradas
+    (portal200001) se descartan y se guardan en la lista negra `retiredKeys`
+    de state.json.
  5. Si ningún candidato pasa, reverifica el perfil vigente: si sigue vivo, no
     es un fallo (sin cambios). Si falla de forma pasajera, deja la huella
     pendiente para el próximo run; si es determinista, abre Issue (código 1)
@@ -274,62 +277,94 @@ def add_retired_keys(state: dict, infos: list[dict]) -> bool:
     return False
 
 
-def verify_candidates(cands: list[Candidate]) -> tuple[Candidate | None, dict, list[str], list[dict]]:
+def cand_sig(cand: Candidate) -> tuple:
+    return (cand.app_id, cand.apk_ver, cand.apk_version, cand.portal_key,
+            cand.registration_host, cand.registration_key, tuple(cand.hosts))
+
+
+def _verify_chain(cand: Candidate) -> tuple[bool, dict | PortalError]:
+    """Una cadena completa; devuelve (ok, resumen o error), nunca lanza."""
+    client = PortalClient(cand, spacing=2.0)
+    try:
+        return True, client.verify_full()
+    except PortalError as e:
+        return False, e
+    except Exception as e:
+        transient = isinstance(e, (TimeoutError, OSError))
+        return False, PortalError("red" if transient else type(e).__name__, str(e),
+                                  transient=transient)
+
+
+def verify_candidates(cands: list[Candidate],
+                      cache: dict | None = None) -> tuple[Candidate | None, dict, list[str], list[dict]]:
     """Devuelve (ganador, resumen, errores, infos). Nunca lanza por un candidato malo.
 
-    Pasan a la cadena completa hasta FULL_TRIES candidatos que superen
-    config/get: una clave puede servir para datos pero estar retirada para
-    registro (p. ej. la clave UUID de Mi Hogar), y el siguiente candidato
-    (el perfil vigente) debe tener su oportunidad en la misma ejecución.
+    En cuanto un candidato pasa la sonda barata config/get, se verifica la
+    cadena completa de inmediato; si funciona, se detiene y no prueba más
+    candidatos. Si la cadena falla, sigue con el siguiente candidato que pase
+    config/get. Si ninguno pasa config/get, prueba la cadena en los primeros
+    FULL_TRIES candidatos (el perfil vigente va primero).
+
+    `cache` guarda el resultado de cada cadena probada (por firma de
+    candidato) para no repetirla en la misma ejecución.
     """
     errors: list[str] = []
     infos: list[dict] = []
-    shortlist: list[Candidate] = []
+    cache = cache if cache is not None else {}
+
+    def record_fail(cand: Candidate, err: Exception):
+        info = error_info(cand, err)
+        errors.append(format_info(info))
+        infos.append(info)
+        print(f"  cadena FALLA: {format_info(info)}")
+
+    def try_chain(cand: Candidate) -> tuple[bool, dict | PortalError]:
+        key = cand_sig(cand)
+        if key in cache:
+            return cache[key]
+        result = _verify_chain(cand)
+        cache[key] = result
+        return result
+
+    any_config_ok = False
     for i, cand in enumerate(cands):
-        if len(shortlist) >= FULL_TRIES:
-            break
         print(f"[{i + 1}/{len(cands)}] config/get apkVer={cand.apk_ver} "
               f"apkVersion={cand.apk_version} app={cand.app_id} "
               f"clave={cand.portal_key[:8]}… host={cand.hosts}")
         probe = PortalClient(cand, spacing=1.2, log=lambda *_: None)
-        if probe.config_get_ok():
-            print("  config/get 200 → candidato a cadena completa")
-            shortlist.append(cand)
-    if not shortlist:
-        shortlist = cands[:FULL_TRIES]
-        print("config/get no decidió en ningún candidato; probando cadena en los primeros")
-    for cand in shortlist:
-        client = PortalClient(cand, spacing=2.0)
-        try:
-            res = client.verify_full()
+        if not probe.config_get_ok():
+            continue
+        any_config_ok = True
+        print("  config/get 200 → verificando cadena completa")
+        ok, res = try_chain(cand)
+        if ok:
             return cand, res, errors, infos
-        except PortalError as e:
-            info = error_info(cand, e)
-            errors.append(format_info(info))
-            infos.append(info)
-            print(f"  cadena FALLA: {format_info(info)}")
-        except Exception as e:
-            info = error_info(cand, e)
-            errors.append(format_info(info))
-            infos.append(info)
-            print(f"  cadena FALLA: {format_info(info)}")
+        record_fail(cand, res)
+    if not any_config_ok:
+        print("config/get no decidió en ningún candidato; probando cadena en los primeros")
+        for cand in cands[:FULL_TRIES]:
+            already = cand_sig(cand) in cache
+            ok, res = try_chain(cand)
+            if ok:
+                return cand, res, errors, infos
+            if not already:
+                record_fail(cand, res)
     return None, {}, errors, infos
 
 
-def verify_incumbent(base: dict) -> tuple[bool, Candidate, dict | PortalError]:
-    """Reverifica el perfil vigente tal cual, con reintentos y fallback de host."""
+def verify_incumbent(base: dict, cache: dict | None = None
+                     ) -> tuple[bool, Candidate, dict | PortalError]:
+    """Reverifica el perfil vigente tal cual; reutiliza el resultado si ya se probó."""
     cand = Candidate.from_profile(base)
     if not cand.portal_key or not cand.hosts:
         return False, cand, PortalError("protocolo", "perfil vigente sin clave/hosts")
-    client = PortalClient(cand, spacing=2.0)
-    try:
-        return True, cand, client.verify_full()
-    except PortalError as e:
-        return False, cand, e
-    except Exception as e:
-        transient = isinstance(e, (TimeoutError, OSError))
-        return False, cand, PortalError("red" if transient else type(e).__name__, str(e),
-                                        transient=transient)
+    if cache is not None and cand_sig(cand) in cache:
+        ok, res = cache[cand_sig(cand)]
+        return ok, cand, res
+    ok, res = _verify_chain(cand)
+    if cache is not None:
+        cache[cand_sig(cand)] = (ok, res)
+    return ok, cand, res
 
 
 def merged_profile(base: dict, winner: Candidate, note: str) -> dict:
@@ -398,7 +433,7 @@ def main() -> int:
             print(f"mihogar: HEAD falló ({e})")
             summary_line(f"## ⚠️ Mi Hogar inalcanzable\nHEAD a {args.mihogar_url}: {e}\n\n"
                          "Fallo pasajero de red: se reintentará en el próximo run.")
-            return 1
+            return 3
         seen = state.get("mihogar") or {}
         if not seen:
             state["mihogar"] = {**now, "status": "baseline"}
@@ -472,11 +507,13 @@ def main() -> int:
     retired = set(state.get("retiredKeys") or [])
     cands = build_candidates(base, ex.keys, builds, retired=retired)
     print(f"candidatos: {len(cands)} (claves nuevas: {len(new_keys)}, retiradas omitidas: {len(retired)})")
-    winner, res, errors, infos = verify_candidates(cands)
+    verified_cache: dict = {}
+    winner, res, errors, infos = verify_candidates(cands, cache=verified_cache)
 
     if winner is None:
-        # Reverificar siempre el perfil vigente antes de concluir fallo.
-        ok_base, base_cand, base_res = verify_incumbent(base)
+        # Reverificar siempre el perfil vigente antes de concluir fallo
+        # (reutiliza el resultado si ya se probó en esta ejecución).
+        ok_base, base_cand, base_res = verify_incumbent(base, cache=verified_cache)
         if ok_base:
             summary_line(f"## ✅ Perfil vigente reverificado\nFuente: {source_label}\n"
                          f"El material extraído no supera al perfil actual "
