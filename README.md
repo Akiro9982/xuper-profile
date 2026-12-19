@@ -5,22 +5,31 @@ Perfil de conexión Xuper (build + clave vigentes), publicado en
 al arrancar y ante un `portal200001`, y solo adoptan combinaciones que el
 portal acepta.
 
-## Automatización (workflows)
+## Automatización local (Windows)
 
-| Workflow | Qué hace |
-|---|---|
-| **Canario del perfil** (diario) | Verifica el `profile.json` publicado contra el portal real (registro → sesión → catálogo → stream, terminal desechable). Si ya no sirve, abre una Issue. |
-| **Actualizar perfil** (cada 6 h / manual) | Sondea el updater propio de Mi Hogar (`https://mitvhogar.com/tvp/ultima.apk`, por ETag/longitud); al cambiar, descarga la APK al runner, extrae candidatos (clave/build), los verifica contra el portal y **solo publica** si la cadena completa responde. Si nada verifica, no toca el perfil y abre una Issue (`scripts/actualizar_perfil.py`). El sondeo del market genérico sigue disponible con `--source market`. |
+La actualización corre en el PC, no en GitHub Actions: el runner de GitHub
+queda bloqueado por región (`portal100024`). Los workflows programados se
+retiraron.
+
+- **`actualizar_local.py`**: ejecuta
+  `scripts/actualizar_perfil.py --source mihogar --fallback-market` y muestra
+  un resumen corto. Si `profile.json` cambió y quedó verificado, hace commit y
+  push a `main`. Si no cambió nada, no hace commit.
+- **`actualizar_local.bat`**: doble clic para ejecutarlo; sirve para el
+  Programador de tareas de Windows.
+
+Códigos de salida del script base: `0` verificado o sin cambios, `1` fallo
+determinista, `2` APK sin material nuevo, `3` fallo pasajero (se reintenta).
 
 Estado de líneas base: `state.json`, sección `mihogar` (huella de
-`ultima.apk`) y `market` (md5 por paquete). El workflow registra la
-primera versión vista sin descargar nada; descarga solo al detectar cambio.
+`ultima.apk`) y `market` (md5 por paquete). El script registra la primera
+versión vista sin descargar nada; descarga solo al detectar cambio.
 
 La clave runtime del framework (`fc.b`) se instala desde la constante UUID
 `k2.b.g()` del dex (`213f24ac-…` en Mi Hogar 4.35.1): sun-decodificarla da
 la clave del portal, y el extractor la recoge escaneando UUIDs del pool.
 Si el portal retira una clave para registro (`portal200001`) pero el perfil
-vigente sigue verificando, el workflow lo reverifica y no publica cambios.
+vigente sigue verificando, el script lo reverifica y no publica cambios.
 
 ### Manual
 
@@ -41,9 +50,9 @@ python scripts/actualizar_perfil.py --apk C:\ruta\nueva.apk
 ## Límites honestos
 
 - Un APK oficial empaquetado (secneo/Jiagu) o con `PORTAL_KEY` vacío **no**
-  aporta candidatos estáticos: el sistema lo detecta, no publica nada y deja
-  Issue. Ese caso sigue siendo el «caso B» de la skill xuper-cleanup
-  (emulador/Frida).
+  aporta candidatos estáticos: el sistema lo detecta, no publica nada y lo
+  informa en consola. Ese caso sigue siendo el «caso B» de la skill
+  xuper-cleanup (emulador/Frida).
 - Cambios de *forma* del protocolo (endpoints, cuerpos) exigen cambio de
   código en Xuper-KMP, no de perfil.
 - La clave viaja en este repo público igual que en cada APK; publicar el
