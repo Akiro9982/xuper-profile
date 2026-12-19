@@ -54,3 +54,12 @@ jobs:
           else
             echo "Ya hay una Issue abierta sobre este fallo; se omite duplicar."
           fi
+      - name: Cerrar Issue si el perfil volvió a verificar
+        if: success() && steps.verificar.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for N in $(gh issue list --search "in:title \"perfil retirado o no verificable" state:open" --json number --jq '.[].number'); do
+            gh issue comment "$N" --body "✅ El canario volvió a verificar el perfil publicado (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Se cierra la Issue."
+            gh issue close "$N" --reason completed
+          done

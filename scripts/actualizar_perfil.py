@@ -4,13 +4,24 @@
 Flujo:
  1. Fuente (por defecto Mi Hogar: HEAD a ultima.apk comparando ETag/
     Last-Modified/longitud con state.json; o --market con MarketServer).
-    Primera vez = línea base (no descarga nada).
+    Primera vez = línea base (no descarga nada). Si la huella quedó pendiente
+    de un fallo pasajero, se reintenta aunque no cambie.
  2. Al detectar un md5 nuevo, descarga el APK al temporal (nunca al repo).
- 3. Extrae candidatos de clave/build del APK (extraer_candidatos.py).
+ 3. Extrae candidatos de clave/build del APK (extraer_candidatos.py). Si todas
+    las claves extraídas ya son conocidas o están retiradas, informa «APK sin
+    material nuevo» (caso B) sin sondear el portal; con --fallback-market prueba
+    entonces el market.
  4. Verifica cada candidato contra el portal real: primero `config/get`
-    (barato, no crea cuenta) y, para el primero que pase (o los 3 primeros si
-    config/get no responde en ese grupo), la cadena completa.
- 5. Solo si la cadena completa pasa, escribe el nuevo profile.json (salvo
+    (barato, no crea cuenta) y, para los primeros que pasen (o los 3 primeros
+    si config/get no responde en ningún grupo), la cadena completa con
+    reintentos ante errores pasajeros (portal100024, red, HTTP 5xx) y cambio
+    de host. Las claves retiradas (portal200001) se descartan y se guardan en
+    la lista negra `retiredKeys` de state.json.
+ 5. Si ningún candidato pasa, reverifica el perfil vigente: si sigue vivo, no
+    es un fallo (sin cambios). Si falla de forma pasajera, deja la huella
+    pendiente para el próximo run; si es determinista, abre Issue (código 1)
+    y avanza la línea base.
+ 6. Solo si la cadena completa pasa, escribe el nuevo profile.json (salvo
     --dry-run) fusionando con el anterior y dejando las claves viejas como
     candidatas. Si nada pasa: no toca profile.json y sale con código != 0
     para que el workflow abra una Issue.
@@ -18,6 +29,7 @@ Flujo:
 Uso local:
   python scripts/actualizar_perfil.py --apk C:\\ruta\\nueva.apk --dry-run
   python scripts/actualizar_perfil.py --market
+  python scripts/actualizar_perfil.py --source mihogar --fallback-market
 """
 from __future__ import annotations
 
@@ -33,7 +45,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from extraer_candidatos import extract_from_apk          # noqa: E402
-from portal_client import Candidate, PortalClient, PortalError  # noqa: E402
+from portal_client import Candidate, PortalClient, PortalError, RETIRED  # noqa: E402
 
 UA = "okhttp/4.9.3"
 MARKET = "http://jetsb.hgwtqrpmo.com/MarketServer/update"
@@ -116,10 +128,58 @@ def download(url: str, dest: str) -> str:
     return h.hexdigest()
 
 
+def acquire_market(state: dict, args, tmpdir: str):
+    """Busca un paquete del market con md5 nuevo y lo descarga.
+
+    Devuelve (apk_path, source_label, market_entry) o None si no hay cambios.
+    Las líneas base nuevas se guardan en `state` (el caller decide escribirlo).
+    """
+    changed_pkg = None
+    for pkg in [p.strip() for p in args.packages.split(",") if p.strip()]:
+        try:
+            info = market_check(pkg)
+        except Exception as e:
+            print(f"market {pkg}: error de red ({e})")
+            continue
+        if not info or not info.get("md5Value"):
+            print(f"market {pkg}: sin datos (paquete no publicado ahí)")
+            continue
+        seen = state["market"].get(pkg)
+        if not seen:
+            state["market"][pkg] = {"md5": info["md5Value"], "versionName": info["versionName"],
+                                    "versionCode": info["versionCode"], "status": "baseline"}
+            print(f"market {pkg}: línea base v{info['versionName']} ({info['versionCode']}) — no se descarga")
+            continue
+        if seen.get("md5") == info["md5Value"] and not args.force_download:
+            print(f"market {pkg}: sin cambios (v{info['versionName']})")
+            continue
+        changed_pkg = (pkg, info)
+        break
+    if not changed_pkg:
+        return None
+    pkg, info = changed_pkg
+    apk_path = os.path.join(tmpdir, "nueva.apk")
+    url = info.get("url") or info.get("spareUrl")
+    print(f"market {pkg}: NUEVA v{info['versionName']} ({info['versionCode']}) "
+          f"md5={info['md5Value']} → descargando")
+    md5 = download(url, apk_path)
+    if info["md5Value"] and md5.lower() != info["md5Value"].lower():
+        print(f"aviso: md5 descargado {md5} != md5 del market {info['md5Value']} "
+              "(se sigue, manda la verificación)")
+    label = f"market {pkg} v{info['versionName']} ({info['versionCode']}) md5={info['md5Value']}"
+    return apk_path, label, info
+
+
 # ------------------------------------------------------------------ candidatos
-def build_candidates(base: dict, keys: list[str], builds: list[str]) -> list[Candidate]:
-    """Combos (forma × clave × build × hosts) en orden de probabilidad."""
+def build_candidates(base: dict, keys: list[str], builds: list[str],
+                     retired: set[str] | None = None) -> list[Candidate]:
+    """Combos (forma × clave × build × hosts) en orden de probabilidad.
+
+    `retired` es la lista negra de claves retiradas (portal200001): se omiten
+    para no volver a sondearlas. La clave del perfil vigente siempre se prueba.
+    """
     out, seen = [], set()
+    retired = {str(k).lower() for k in (retired or set())}
 
     def add(cand: Candidate):
         sig = (cand.app_id, cand.apk_ver, cand.apk_version, cand.portal_key,
@@ -129,7 +189,8 @@ def build_candidates(base: dict, keys: list[str], builds: list[str]) -> list[Can
             out.append(cand)
 
     base_cand = Candidate.from_profile(base)
-    all_keys = list(dict.fromkeys(keys + ([base_cand.portal_key] if base_cand.portal_key else [])))
+    fresh_keys = [k for k in keys if str(k).lower() not in retired]
+    all_keys = list(dict.fromkeys(fresh_keys + ([base_cand.portal_key] if base_cand.portal_key else [])))
     all_builds = list(dict.fromkeys(builds + [base_cand.apk_ver, base_cand.apk_version]))
     # 0) El perfil vigente tal cual, primero: si sigue vivo, reverificarlo no
     #    cuesta nada y garantiza que el incumbente siempre tenga su intento
@@ -162,21 +223,72 @@ def build_candidates(base: dict, keys: list[str], builds: list[str]) -> list[Can
     return out[:MAX_PROBES]
 
 
-def verify_candidates(cands: list[Candidate]) -> tuple[Candidate | None, dict, list[str]]:
-    """Devuelve (ganador, resumen, errores). Nunca lanza por un candidato malo.
+def known_keys_from_profile(base: dict) -> set[str]:
+    keys = [base.get("portalKey")] + list(base.get("portalKeys") or [])
+    for c in base.get("candidates") or []:
+        if isinstance(c, dict):
+            keys.append(c.get("portalKey"))
+            keys.extend(c.get("portalKeys") or [])
+        elif isinstance(c, str):
+            keys.append(c)
+    return {str(k).lower() for k in keys if k}
+
+
+def has_new_material(keys: list[str], known_keys: set[str]) -> tuple[bool, list[str]]:
+    """True si hay alguna clave extraída que no esté en las conocidas/retiradas."""
+    known = {str(k).lower() for k in known_keys}
+    new = [k for k in keys if str(k).lower() not in known]
+    return bool(new), new
+
+
+def error_info(cand: Candidate, err: Exception) -> dict:
+    if isinstance(err, PortalError):
+        code, message, transient, retired = err.code, err.message, err.transient, err.retired
+    else:
+        code, message = type(err).__name__, str(err)
+        transient, retired = False, False
+    kind = "retirada" if (retired or code == RETIRED) else ("pasajera" if transient else "determinista")
+    return {"apk_ver": cand.apk_ver, "apk_version": cand.apk_version, "app_id": cand.app_id,
+            "portal_key": cand.portal_key, "hosts": list(cand.hosts), "code": code,
+            "message": message, "kind": kind}
+
+
+def format_info(info: dict) -> str:
+    return (f"apkVer={info['apk_ver']} apkVersion={info['apk_version']} "
+            f"app={info['app_id']} clave={info['portal_key'][:8]}… "
+            f"host={','.join(info['hosts'])} → {info['code']} {info['message']} "
+            f"[{info['kind']}]")
+
+
+def add_retired_keys(state: dict, infos: list[dict]) -> bool:
+    retired = set(state.get("retiredKeys") or [])
+    before = len(retired)
+    for info in infos:
+        if info.get("kind") == "retirada" and info.get("portal_key"):
+            retired.add(str(info["portal_key"]).lower())
+    if len(retired) != before:
+        state["retiredKeys"] = sorted(retired)
+        return True
+    return False
+
+
+def verify_candidates(cands: list[Candidate]) -> tuple[Candidate | None, dict, list[str], list[dict]]:
+    """Devuelve (ganador, resumen, errores, infos). Nunca lanza por un candidato malo.
 
     Pasan a la cadena completa hasta FULL_TRIES candidatos que superen
     config/get: una clave puede servir para datos pero estar retirada para
     registro (p. ej. la clave UUID de Mi Hogar), y el siguiente candidato
     (el perfil vigente) debe tener su oportunidad en la misma ejecución.
     """
-    errors = []
-    shortlist = []
+    errors: list[str] = []
+    infos: list[dict] = []
+    shortlist: list[Candidate] = []
     for i, cand in enumerate(cands):
         if len(shortlist) >= FULL_TRIES:
             break
         print(f"[{i + 1}/{len(cands)}] config/get apkVer={cand.apk_ver} "
-              f"app={cand.app_id} clave={cand.portal_key[:8]}… host={cand.hosts}")
+              f"apkVersion={cand.apk_version} app={cand.app_id} "
+              f"clave={cand.portal_key[:8]}… host={cand.hosts}")
         probe = PortalClient(cand, spacing=1.2, log=lambda *_: None)
         if probe.config_get_ok():
             print("  config/get 200 → candidato a cadena completa")
@@ -188,14 +300,34 @@ def verify_candidates(cands: list[Candidate]) -> tuple[Candidate | None, dict, l
         client = PortalClient(cand, spacing=2.0)
         try:
             res = client.verify_full()
-            return cand, res, errors
+            return cand, res, errors, infos
         except PortalError as e:
-            errors.append(f"apkVer={cand.apk_ver} clave={cand.portal_key[:8]}… → {e.code} {e.message}")
-            print(f"  cadena FALLA: {e.code} {e.message}")
+            info = error_info(cand, e)
+            errors.append(format_info(info))
+            infos.append(info)
+            print(f"  cadena FALLA: {format_info(info)}")
         except Exception as e:
-            errors.append(f"apkVer={cand.apk_ver} → {type(e).__name__}: {e}")
-            print(f"  cadena FALLA: {type(e).__name__}: {e}")
-    return None, {}, errors
+            info = error_info(cand, e)
+            errors.append(format_info(info))
+            infos.append(info)
+            print(f"  cadena FALLA: {format_info(info)}")
+    return None, {}, errors, infos
+
+
+def verify_incumbent(base: dict) -> tuple[bool, Candidate, dict | PortalError]:
+    """Reverifica el perfil vigente tal cual, con reintentos y fallback de host."""
+    cand = Candidate.from_profile(base)
+    if not cand.portal_key or not cand.hosts:
+        return False, cand, PortalError("protocolo", "perfil vigente sin clave/hosts")
+    client = PortalClient(cand, spacing=2.0)
+    try:
+        return True, cand, client.verify_full()
+    except PortalError as e:
+        return False, cand, e
+    except Exception as e:
+        transient = isinstance(e, (TimeoutError, OSError))
+        return False, cand, PortalError("red" if transient else type(e).__name__, str(e),
+                                        transient=transient)
 
 
 def merged_profile(base: dict, winner: Candidate, note: str) -> dict:
@@ -230,7 +362,9 @@ def main() -> int:
                     help="URL del updater propio de Mi Hogar")
     ap.add_argument("--packages", default=",".join(DEFAULT_PACKAGES))
     ap.add_argument("--force-download", action="store_true",
-                    help="en modo market, descargar aunque el md5 no haya cambiado")
+                    help="descargar aunque el md5/huella no haya cambiado (reintento manual)")
+    ap.add_argument("--fallback-market", action="store_true",
+                    help="si Mi Hogar no aporta claves nuevas, probar el market")
     ap.add_argument("--dry-run", action="store_true", help="no escribir profile.json ni state.json")
     args = ap.parse_args()
 
@@ -241,13 +375,13 @@ def main() -> int:
         with open(args.state, encoding="utf-8") as f:
             state = json.load(f)
         state.setdefault("market", {})
+    state.setdefault("retiredKeys", [])
+    state.setdefault("mihogar", {})
 
     if args.market:
         args.source = "market"
-    state.setdefault("mihogar", {})
     apk_path, source_label, market_entry, mihogar_entry = None, "", None, None
     tmpdir = tempfile.mkdtemp(prefix="xuper-apk-")
-    changed_pkg = None
 
     if args.apk:
         apk_path, source_label = args.apk, f"apk local {os.path.basename(args.apk)}"
@@ -260,7 +394,8 @@ def main() -> int:
             now = mihogar_probe(args.mihogar_url)
         except Exception as e:
             print(f"mihogar: HEAD falló ({e})")
-            summary_line(f"## ⚠️ Mi Hogar inalcanzable\nHEAD a {args.mihogar_url}: {e}")
+            summary_line(f"## ⚠️ Mi Hogar inalcanzable\nHEAD a {args.mihogar_url}: {e}\n\n"
+                         "Fallo pasajero de red: se reintentará en el próximo run.")
             return 1
         seen = state.get("mihogar") or {}
         if not seen:
@@ -271,75 +406,100 @@ def main() -> int:
                     json.dump(state, f, indent=2, ensure_ascii=False)
             summary_line("## Actualización de perfil\nLínea base de Mi Hogar registrada; nada que hacer.")
             return 0
-        if not mihogar_changed(seen, now) and not args.force_download:
+        retry_pending = seen.get("status") in ("sin_verificar", "pendiente_reintento")
+        if not mihogar_changed(seen, now) and not args.force_download and not retry_pending:
             print(f"mihogar: sin cambios (etag={now.get('etag')}, len={now.get('length')})")
             summary_line("## Actualización de perfil\nSin cambios en Mi Hogar (ultima.apk); nada que hacer.")
             return 0
+        if retry_pending and not mihogar_changed(seen, now):
+            print("mihogar: reintentando la huella pendiente de verificación")
         print(f"mihogar: NUEVA huella {now} → descargando")
         apk_path = os.path.join(tmpdir, "mihogar.apk")
         md5 = download(args.mihogar_url, apk_path)
         mihogar_entry = {**now, "md5": md5}
         source_label = f"mihogar ultima.apk (md5 {md5}, etag {now.get('etag')})"
     else:  # market
-        for pkg in [p.strip() for p in args.packages.split(",") if p.strip()]:
-            try:
-                info = market_check(pkg)
-            except Exception as e:
-                print(f"market {pkg}: error de red ({e})")
-                continue
-            if not info or not info.get("md5Value"):
-                print(f"market {pkg}: sin datos (paquete no publicado ahí)")
-                continue
-            seen = state["market"].get(pkg)
-            if not seen:
-                state["market"][pkg] = {"md5": info["md5Value"], "versionName": info["versionName"],
-                                        "versionCode": info["versionCode"], "status": "baseline"}
-                print(f"market {pkg}: línea base v{info['versionName']} ({info['versionCode']}) — no se descarga")
-                continue
-            if seen.get("md5") == info["md5Value"] and not args.force_download:
-                print(f"market {pkg}: sin cambios (v{info['versionName']})")
-                continue
-            changed_pkg = (pkg, info)
-            break
-        if not changed_pkg:
+        got = acquire_market(state, args, tmpdir)
+        if not got:
             if not args.dry_run:
                 with open(args.state, "w", encoding="utf-8") as f:
                     json.dump(state, f, indent=2, ensure_ascii=False)
             summary_line("## Actualización de perfil\nSin cambios en el market; nada que hacer.")
             return 0
-        pkg, info = changed_pkg
-        market_entry = info
-        apk_path = os.path.join(tmpdir, "nueva.apk")
-        url = info.get("url") or info.get("spareUrl")
-        print(f"market {pkg}: NUEVA v{info['versionName']} ({info['versionCode']}) md5={info['md5Value']} → descargando")
-        md5 = download(url, apk_path)
-        if info["md5Value"] and md5.lower() != info["md5Value"].lower():
-            print(f"aviso: md5 descargado {md5} != md5 del market {info['md5Value']} (se sigue, manda la verificación)")
-        source_label = f"market {pkg} v{info['versionName']} ({info['versionCode']}) md5={info['md5Value']}"
+        apk_path, source_label, market_entry = got
 
-    print(f"extrayendo candidatos de {source_label}…")
-    ex = extract_from_apk(apk_path)
-    print(f"package={ex.package} version={ex.version_name} ({ex.version_code}) "
-          f"keys={len(ex.keys)} builds={ex.builds}")
-    for n in ex.notes:
-        print(" -", n)
-    if not ex.keys:
-        summary_line(f"## ⚠️ Sin material en el APK\nFuente: {source_label}\n"
-                     "No se ha tocado profile.json. Hace falta el caso B (emulador/Frida).")
-        record_state(state, args, market_entry, mihogar_entry, "sin_candidato")
-        return 2
+    fallback_done = False
+    while True:
+        print(f"extrayendo candidatos de {source_label}…")
+        ex = extract_from_apk(apk_path)
+        print(f"package={ex.package} version={ex.version_name} ({ex.version_code}) "
+              f"keys={len(ex.keys)} builds={ex.builds}")
+        for n in ex.notes:
+            print(" -", n)
+
+        known = known_keys_from_profile(base) | set(state.get("retiredKeys") or [])
+        new_material, new_keys = has_new_material(ex.keys, known)
+        if not new_material:
+            if args.fallback_market and not fallback_done and mihogar_entry is not None:
+                fallback_done = True
+                print("Mi Hogar no aporta claves nuevas; probando fallback al market…")
+                got = acquire_market(state, args, tmpdir)
+                if got:
+                    apk_path, source_label, market_entry = got
+                    mihogar_entry = None
+                    continue
+                print("fallback market: sin cambios o sin paquete md5 nuevo")
+            if not ex.keys:
+                reason = ("No se extrajo ninguna clave del APK (probablemente empaquetado "
+                          "o clave solo en runtime).")
+            else:
+                reason = ("Las claves extraídas ya son conocidas o están retiradas: "
+                          + ", ".join(f"{k[:8]}…" for k in ex.keys))
+            summary_line(f"## ⚠️ APK sin material nuevo\nFuente: {source_label}\n"
+                         f"- {reason}\n- builds extraídos: {ex.builds or 'ninguno'}\n\n"
+                         "No se ha tocado profile.json. Si el APK está empaquetado, toca el "
+                         "caso B (emulador/Frida) y publicar a mano con --apk.")
+            record_state(state, args, market_entry, mihogar_entry, "sin_material_nuevo", advance=True)
+            return 2
+        break
 
     builds = list(ex.builds)
     if (mihogar_entry is not None or source_label.startswith("mihogar")
             or ex.package == "com.android.mgstxNF"):
         builds = list(dict.fromkeys(MIHOGAR_BUILDS + builds))
-    cands = build_candidates(base, ex.keys, builds)
-    winner, res, errors = verify_candidates(cands)
+    retired = set(state.get("retiredKeys") or [])
+    cands = build_candidates(base, ex.keys, builds, retired=retired)
+    print(f"candidatos: {len(cands)} (claves nuevas: {len(new_keys)}, retiradas omitidas: {len(retired)})")
+    winner, res, errors, infos = verify_candidates(cands)
+
     if winner is None:
-        summary_line(f"## ⚠️ Ningún candidato verificó\nFuente: {source_label}\n\n" +
-                     "\n".join(f"- {e}" for e in errors[:10]) +
-                     "\n\nNo se ha tocado profile.json.")
-        record_state(state, args, market_entry, mihogar_entry, "sin_verificar")
+        # Reverificar siempre el perfil vigente antes de concluir fallo.
+        ok_base, base_cand, base_res = verify_incumbent(base)
+        if ok_base:
+            summary_line(f"## ✅ Perfil vigente reverificado\nFuente: {source_label}\n"
+                         f"El material extraído no supera al perfil actual "
+                         f"(apkVer={base_cand.apk_ver}, clave={base_cand.portal_key[:8]}…); "
+                         "no se toca profile.json.")
+            record_state(state, args, market_entry, mihogar_entry,
+                         "verificado_sin_cambio", advance=True)
+            return 0
+        base_info = error_info(base_cand, base_res if isinstance(base_res, Exception)
+                               else PortalError("inesperado", str(base_res)))
+        add_retired_keys(state, infos)
+        transient_failure = (base_info["kind"] == "pasajera"
+                             or any(i["kind"] == "pasajera" for i in infos))
+        lines = "\n".join(f"- {e}" for e in errors[:10])
+        if transient_failure:
+            tail = ("Fallo pasajero (red/región): se reintentará en el próximo run y la "
+                    "línea base no avanza. No se ha tocado profile.json.")
+        else:
+            tail = ("Fallo determinista (claves retiradas o sin material verificado): la línea "
+                    "base avanza para no repetir sondas. No se ha tocado profile.json.")
+        summary_line(f"## ⚠️ Ningún candidato verificó\nFuente: {source_label}\n\n{lines}\n"
+                     f"- perfil vigente: {format_info(base_info)}\n\n{tail}")
+        record_state(state, args, market_entry, mihogar_entry,
+                     "pendiente_reintento" if transient_failure else "rechazado",
+                     advance=not transient_failure)
         return 1
 
     # Si el ganador es el perfil vigente (p. ej. ganó el incumbente tras
@@ -353,7 +513,8 @@ def main() -> int:
         summary_line(f"## ✅ Perfil vigente reverificado\nFuente: {source_label}\n"
                      f"El material extraído no supera al perfil actual "
                      f"(apkVer={winner.apk_ver}, clave={winner.portal_key[:8]}…); no se toca profile.json.")
-        record_state(state, args, market_entry, mihogar_entry, "verificado_sin_cambio")
+        record_state(state, args, market_entry, mihogar_entry,
+                     "verificado_sin_cambio", advance=True)
         return 0
 
     note = (f"perfil verificado contra el portal el {__import__('datetime').date.today().isoformat()}: "
@@ -371,23 +532,37 @@ def main() -> int:
             json.dump(new_profile, f, indent=2, ensure_ascii=False)
             f.write("\n")
         print(f"escrito {args.profile}")
-    record_state(state, args, market_entry, mihogar_entry, "verificado")
+    add_retired_keys(state, infos)
+    record_state(state, args, market_entry, mihogar_entry, "verificado", advance=True)
     return 0
 
 
-def record_state(state: dict, args, market_entry, mihogar_entry, status: str):
+def record_state(state: dict, args, market_entry, mihogar_entry, status: str,
+                 advance: bool = True):
+    """Actualiza state.json. Si `advance` es False, guarda la huella como pendiente
+    y deja la línea base anterior para reintentar en el próximo run."""
     if args.dry_run:
         return
     if market_entry:
         pkg = market_entry["packageName"]
-        state.setdefault("market", {})[pkg] = {"md5": market_entry["md5Value"],
-                                "versionName": market_entry["versionName"],
-                                "versionCode": market_entry["versionCode"], "status": status}
+        entry = {"md5": market_entry["md5Value"],
+                 "versionName": market_entry["versionName"],
+                 "versionCode": market_entry["versionCode"], "status": status}
+        if advance:
+            state.setdefault("market", {})[pkg] = entry
+            state.get("marketPending", {}).pop(pkg, None)
+        else:
+            state.setdefault("marketPending", {})[pkg] = entry
     if mihogar_entry:
-        state["mihogar"] = {**mihogar_entry, "status": status}
+        if advance:
+            state["mihogar"] = {**mihogar_entry, "status": status}
+            state.pop("mihogarPending", None)
+        else:
+            state["mihogarPending"] = {**mihogar_entry, "status": status}
     if market_entry or mihogar_entry:
         with open(args.state, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, ensure_ascii=False)
+            f.write("\n")
 
 
 if __name__ == "__main__":

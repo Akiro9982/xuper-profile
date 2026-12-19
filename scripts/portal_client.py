@@ -24,16 +24,32 @@ except ImportError:  # ejecutado como paquete
 
 SN_SALT = "ntFT65w6itH!lHCPw7D=@qnsFC5adD28"
 RETIRED = "portal200001"
+# Códigos que el portal devuelve por política de región/columna: no invalidan
+# la clave, se reintentan antes de descartar el candidato.
+TRANSIENT_CODES = {"portal100024"}
+
+
+def _is_transient_code(code: str) -> bool:
+    if code in TRANSIENT_CODES or code in ("red", "429"):
+        return True
+    return code.isdigit() and int(code) >= 500
 UA = "okhttp/4.9.3"
 # Hardware fijo, igual que el cliente KMP (el portal no lo ata a la huella real).
 HARDWARE = dict(hardwareInfo="Samsung", model="SM-S908N", product="b0qksx", cpu="arm64-v8a")
 
 
 class PortalError(Exception):
-    def __init__(self, code: str, message: str = ""):
+    def __init__(self, code: str, message: str = "", transient: bool | None = None):
         super().__init__(f"{code} {message}".strip())
-        self.code = code
+        self.code = str(code)
         self.message = message
+        if transient is None:
+            transient = _is_transient_code(self.code)
+        self.transient = bool(transient)
+
+    @property
+    def retired(self) -> bool:
+        return self.code == RETIRED
 
 
 @dataclass
@@ -153,6 +169,8 @@ class PortalClient:
         self.log = log
         self.ident = Identity.fresh()
         self._last = 0.0
+        self._reg_host = cand.registration_host or (cand.hosts[0] if cand.hosts else "")
+        self._data_host = cand.hosts[0] if cand.hosts else ""
 
     def _wait(self):
         dt = time.monotonic() - self._last
@@ -165,8 +183,12 @@ class PortalClient:
               apk_ver: str | None = None, raw: bool = False) -> dict:
         self._wait()
         body = body_json if raw else body_json
-        status, raw_body = _http("POST", f"https://{host}{path}",
-                                 self.c.headers(apk_ver), body.encode("utf-8"))
+        try:
+            status, raw_body = _http("POST", f"https://{host}{path}",
+                                     self.c.headers(apk_ver), body.encode("utf-8"))
+        except Exception as e:
+            raise PortalError("red", f"{type(e).__name__} en {host}{path}: {e}",
+                              transient=True) from e
         if status not in (200, 201):
             raise PortalError(str(status), f"HTTP {status} en {host}{path}")
         text = raw_body.decode("utf-8", "replace")
@@ -197,29 +219,30 @@ class PortalClient:
 
         No crea cuenta. Ojo: en el perfil clásico responde con la misma clave;
         si el endpoint no existe en ese grupo, devuelve False y la verificación
-        completa decide.
+        completa decide. Prueba todos los hosts del candidato.
         """
-        host = self.c.hosts[0] if self.c.hosts else ""
-        if not host or not self.c.portal_key:
+        if not self.c.portal_key:
             return False
-        try:
-            payload = json.dumps({"moduleName": "ApkConfig", "groupName": self.c.app_id},
-                                 separators=(",", ":"))
-            body = encrypt_request(payload, self.c.portal_key)
-            self._wait()
-            status, raw_body = _http("POST", f"https://{host}/api/portalCore/config/get",
-                                     self.c.headers(), body.encode("utf-8"))
-            if status != 200:
-                return False
-            root = json.loads(raw_body.decode("utf-8", "replace"))
-            if str(root.get("code")) != "200":
-                return False
-            data = root.get("data")
-            if isinstance(data, str) and re.fullmatch(r"[0-9a-fA-F]+", data or ""):
-                decrypt_response(data, self.c.portal_key)  # debe descifrar
-            return True
-        except Exception:
-            return False
+        for host in (self.c.hosts or []):
+            try:
+                payload = json.dumps({"moduleName": "ApkConfig", "groupName": self.c.app_id},
+                                     separators=(",", ":"))
+                body = encrypt_request(payload, self.c.portal_key)
+                self._wait()
+                status, raw_body = _http("POST", f"https://{host}/api/portalCore/config/get",
+                                         self.c.headers(), body.encode("utf-8"))
+                if status != 200:
+                    continue
+                root = json.loads(raw_body.decode("utf-8", "replace"))
+                if str(root.get("code")) != "200":
+                    continue
+                data = root.get("data")
+                if isinstance(data, str) and re.fullmatch(r"[0-9a-fA-F]+", data or ""):
+                    decrypt_response(data, self.c.portal_key)  # debe descifrar
+                return True
+            except Exception:
+                continue
+        return False
 
     # -- cadena completa -------------------------------------------------
     def _seal(self) -> str:
@@ -246,7 +269,7 @@ class PortalClient:
 
     def register(self) -> None:
         c, i = self.c, self.ident
-        root = self._post(c.registration_host, "/api/portalCore/v3/snToken",
+        root = self._post(self._reg_host, "/api/portalCore/v3/snToken",
                           encrypt_request(self._seal(), c.registration_key),
                           c.registration_key, raw=True)
         data = root.get("data") if isinstance(root.get("data"), dict) else root
@@ -263,7 +286,7 @@ class PortalClient:
             "product": HARDWARE["product"], "cpu": HARDWARE["cpu"],
             "deviceToken": "", "reserve1": c.reserve1, "sn": i.sn, "drmId": "",
         }
-        root = self._post(c.registration_host, "/api/portalCore/v8/active",
+        root = self._post(self._reg_host, "/api/portalCore/v8/active",
                           encrypt_request(json.dumps(registro, separators=(",", ":"),
                                                      ensure_ascii=False),
                                           c.registration_key),
@@ -284,7 +307,7 @@ class PortalClient:
             "B29": "", "deviceToken": "", "sn": i.sn, "drmId": "", "sdkVer": 28,
             "portalCode": "",
         }
-        root = self._post(c.hosts[0], "/api/portalCore/v8/active",
+        root = self._post(self._data_host, "/api/portalCore/v8/active",
                           encrypt_request(json.dumps(body, separators=(",", ":"),
                                                      ensure_ascii=False), c.portal_key),
                           c.portal_key, raw=True)
@@ -305,7 +328,7 @@ class PortalClient:
             "userId": self.ident.user_id, "userIdentity": "1",
             "userToken": self.ident.user_token,
         }
-        root = self._post_bean(self.c.hosts[0], "/api/portalCore/v15/getSlbInfo",
+        root = self._post_bean(self._data_host, "/api/portalCore/v15/getSlbInfo",
                                bean, self.ident.portal_code)
         data = root.get("data") if isinstance(root.get("data"), dict) else {}
         return data.get("cdn_list") or []
@@ -316,7 +339,7 @@ class PortalClient:
             "pageNum": 1, "pageSize": 3000,
             "userId": self.ident.user_id, "userToken": self.ident.user_token,
         }
-        root = self._post_bean(self.c.hosts[0], "/api/portalCore/v6/getLiveData",
+        root = self._post_bean(self._data_host, "/api/portalCore/v6/getLiveData",
                                bean, self.ident.portal_code)
         data = root.get("data") if isinstance(root.get("data"), dict) else {}
         return data.get("channelList") or []
@@ -356,8 +379,54 @@ class PortalClient:
                     return False
         return False
 
-    def verify_full(self, min_channels: int = 500, check_stream: bool = True) -> dict:
-        """Cadena completa. Devuelve resumen; lanza PortalError si algo falla."""
+    def _host_pairs(self) -> list[tuple[str, str]]:
+        """Pares (host de registro, host de datos); el primero es el del perfil."""
+        c = self.c
+        reg0 = c.registration_host or (c.hosts[0] if c.hosts else "")
+        pairs: list[tuple[str, str]] = []
+        for i, h in enumerate(c.hosts or []):
+            pair = (reg0 if i == 0 and reg0 else h, h)
+            if pair[0] and pair[1] and pair not in pairs:
+                pairs.append(pair)
+        if not pairs and reg0:
+            pairs.append((reg0, reg0))
+        return pairs
+
+    def verify_full(self, min_channels: int = 500, check_stream: bool = True,
+                    retries: int = 3, retry_wait: float = 5.0) -> dict:
+        """Cadena completa con reintentos y hosts alternativos.
+
+        - Error retirada (portal200001) o de protocolo: falla al momento.
+        - Error pasajero (portal100024, red, HTTP 5xx/429): reintenta hasta
+          `retries` veces con terminal nuevo y después prueba el siguiente host.
+        """
+        pairs = self._host_pairs()
+        if not pairs:
+            raise PortalError("protocolo", "candidato sin hosts")
+        last = None
+        for idx, (reg_host, data_host) in enumerate(pairs):
+            self._reg_host, self._data_host = reg_host, data_host
+            for attempt in range(1, max(1, retries) + 1):
+                self.ident = Identity.fresh()
+                try:
+                    return self._verify_once(min_channels, check_stream)
+                except PortalError as e:
+                    last = e
+                    if e.retired or not e.transient:
+                        raise
+                    if attempt < retries:
+                        self.log(f"  error pasajero {e.code} en {data_host}; "
+                                 f"reintento {attempt + 1}/{retries} en {retry_wait}s")
+                        time.sleep(retry_wait)
+                    elif idx + 1 < len(pairs):
+                        self.log(f"  {data_host} sigue rechazando ({e.code}); "
+                                 f"probando host {pairs[idx + 1][1]}")
+        if last is not None:
+            raise last
+        raise PortalError("protocolo", "sin intentos de verificación")
+
+    def _verify_once(self, min_channels: int = 500, check_stream: bool = True) -> dict:
+        """Una pasada de la cadena completa. Devuelve resumen; lanza PortalError."""
         self.log("paso 1/5: registro v3/snToken + active de registro")
         self.register()
         self._wait()
