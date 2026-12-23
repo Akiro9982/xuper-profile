@@ -15,6 +15,7 @@ import re
 import secrets
 import time
 import urllib.error
+import uuid
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -24,6 +25,8 @@ except ImportError:  # ejecutado como paquete
     from .portal_crypto import decrypt_response, encrypt_request
 
 SN_SALT = "ntFT65w6itH!lHCPw7D=@qnsFC5adD28"
+# Sal del cliente para X-Client-Meta (constante del framework, igual que SN_SALT).
+CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
 RETIRED = "portal200001"
 # Códigos que el portal devuelve por política de región/columna: no invalidan
 # la clave, se reintentan antes de descartar el candidato.
@@ -112,10 +115,17 @@ class Candidate:
         }
 
     def headers(self, apk_ver: str | None = None) -> dict:
+        # El portal exige X-Request-Trace (UUID v4 nuevo por petición) y
+        # X-Client-Meta = md5(traceId + CLIENT_META_SALT). Sin ellas responde
+        # portal200001 aunque la clave y el build sean válidos.
+        trace_id = str(uuid.uuid4())
+        client_meta = hashlib.md5((trace_id + CLIENT_META_SALT).encode()).hexdigest()
         return {
             "apk": self.app_id,
             "apkVer": apk_ver or self.apk_ver,
             "spkgVer": self.spkg_ver,
+            "X-Request-Trace": trace_id,
+            "X-Client-Meta": client_meta,
             "User-Agent": UA,
             "Content-Type": "application/json;charset=utf-8",
             "Cache-Control": "no-store",

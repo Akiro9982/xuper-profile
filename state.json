@@ -38,7 +38,10 @@
     "length": 108657373,
     "final_url": "https://mitvhogar.com/tvp/MiHogarTV2-3.7f.apk",
     "md5": "c59f7708c26d694f9f967ddfe0c5459a",
-    "status": "verificado_sin_cambio"
+    "status": "verificado"
   },
-  "retiredKeys": []
+  "retiredKeys": [
+    "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+    "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b"
+  ]
 }

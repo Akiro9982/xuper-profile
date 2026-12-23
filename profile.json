@@ -1,19 +1,47 @@
 {
-  "apkVer": "43404",
-  "apkVersion": "49902",
-  "portalKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+  "apkVer": "49920",
+  "apkVersion": "49920",
+  "portalKey": "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b",
   "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
   "appId": "com.android.msandroid",
-  "spkgVer": "2026-11-18 18:04:33_35_15_6.1.90-perf+",
-  "sysVersion": "2026-11-18 18:04:33_35_15_6.1.90-perf+",
+  "spkgVer": "2024-12-06 10:43:45_33_13_",
+  "sysVersion": "2024-12-06 10:43:45_33_13_",
   "hosts": [
+    "edastu.udigkkrc.com",
     "brkhzs.udigkkrc.com",
-    "fuxok.nguvmqhpk.com"
+    "mptec.dhkrxuzcy.com",
+    "ftmrmy.jdfey0cd.com",
+    "fuxok.nguvmqhpk.com",
+    "eajmnp.hcgv1dt8.com",
+    "hinumz.a878kkoyc.com",
+    "krdwvd.swcaw7qx.com",
+    "osuhk.m3x8o50te.com",
+    "oogoy.f30c96w8.com"
   ],
   "registrationHost": "brkhzs.udigkkrc.com",
-  "registrationKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
-  "note": "perfil clasico TV verificado contra el portal el 2026-12-15: cabecera apkVer 43404 + apkVersion 49902 + clave derivada del PORTAL_KEY del manifest de un APK en funcionamiento (host brkhzs.udigkkrc.com): v3/snToken, v8/active, v15/getSlbInfo, v6/getLiveData (1036 canales) y VOD responden. El perfil movil 5.2.0 (60291) fue retirado por el portal (portal200001 en v3/snToken).",
+  "registrationKey": "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b",
+  "note": "perfil verificado contra el portal el 2026-12-23: apkVer/apkVersion 49920 (forma Xtv 4.99.20), appId com.android.msandroid, clave runtime del framework (UUID 213f24ac... del dex de Mi Hogar). El portal ahora exige cabeceras X-Request-Trace y X-Client-Meta=md5(trace+213f24ac-...); sin ellas devuelve portal200001 aunque la clave sea valida. Verificado: v3/snToken, v8/active, getSlbInfo, getLiveData (1034 canales) y stream (#EXTM3U). portalCode masnew.",
+  "portalKeys": [
+    "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+    "e9c7f6e7cf5bfdddb57bfe1f6dfffc6dfdbf777e3adfae1b"
+  ],
   "candidates": [
+    {
+      "apkVer": "43404",
+      "apkVersion": "49902",
+      "portalKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+      "reserve1": "583442714b345572434a4d5769637461545a735936413d3d",
+      "appId": "com.android.msandroid",
+      "spkgVer": "2026-11-18 18:04:33_35_15_6.1.90-perf+",
+      "sysVersion": "2026-11-18 18:04:33_35_15_6.1.90-perf+",
+      "hosts": [
+        "brkhzs.udigkkrc.com",
+        "fuxok.nguvmqhpk.com"
+      ],
+      "registrationHost": "brkhzs.udigkkrc.com",
+      "registrationKey": "e7af1ed7de1ffddd7bd3fe37ebdffde9ef3fe1ae39edfeb8",
+      "note": "perfil clasico TV verificado contra el portal el 2026-12-15: cabecera apkVer 43404 + apkVersion 49902 + clave derivada del PORTAL_KEY del manifest de un APK en funcionamiento (host brkhzs.udigkkrc.com): v3/snToken, v8/active, v15/getSlbInfo, v6/getLiveData (1036 canales) y VOD responden. El perfil movil 5.2.0 (60291) fue retirado por el portal (portal200001 en v3/snToken)."
+    },
     {
       "apkVer": "60291",
       "apkVersion": "60291",

@@ -13,7 +13,10 @@ ha sondeado el portal para escribirlo.
 - Cabeceras de toda petición de portal:
   `apk` (appId), `apkVer` (build interno, p. ej. 43404), `spkgVer`,
   `User-Agent: okhttp/4.9.3`, `Content-Type: application/json;charset=utf-8`,
-  `Cache-Control: no-store`.
+  `Cache-Control: no-store`, `X-Request-Trace` (UUID v4 nuevo por petición) y
+  `X-Client-Meta` = `md5(traceId + 213f24ac-14b7-4c03-a209-383ead1b014f)`. Sin
+  estas dos cabeceras el portal responde `portal200001` aunque la clave y el
+  build sean válidos (verificado el 2026-12-23).
 - Campos comunes que el cliente añade a cada body: `loginType`, `appLanguage`,
   `apkVersion`, `sysVersion`, `appId`, `hardwareInfo`, `model`, `product`,
   `cpu`, `B29`, `portalCode`, `deviceToken`, `sn`, `drmId`, `sdkVer`.
