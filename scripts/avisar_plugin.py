@@ -276,19 +276,20 @@ def _compare_portal_data(
 
     # 2) Primera corrida: no hay línea base, la guardamos y salimos 0
     # Considerar portal_key tanto de config como de webOS
-    remote_portal_key = remote.get("portal_key") or remote.get("webos", {}).get("portal_key")
-    remote_has_salt = remote.get("has_salt", False) or remote.get("webos", {}).get("has_salt", False)
-    _save_baseline(
-        {
-            "hosts": remote.get("hosts", []),
-            "portal_key": remote_portal_key,
-            "plugin_version": remote_plugin_version or current_plugin_version,
-            "portal_code": portal_code or remote.get("webos", {}).get("portal_code"),
-            "has_salt": remote_has_salt,
-            "build": remote_build,
-        }
-    )
-    return False, "línea base guardada; sin cambios que avisar (primera corrida)"
+    if baseline is None:
+        remote_portal_key = remote.get("portal_key") or remote.get("webos", {}).get("portal_key")
+        remote_has_salt = remote.get("has_salt", False) or remote.get("webos", {}).get("has_salt", False)
+        _save_baseline(
+            {
+                "hosts": remote.get("hosts", []),
+                "portal_key": remote_portal_key,
+                "plugin_version": remote_plugin_version or current_plugin_version,
+                "portal_code": portal_code or remote.get("webos", {}).get("portal_code"),
+                "has_salt": remote_has_salt,
+                "build": remote_build,
+            }
+        )
+        return False, "línea base guardada; sin cambios que avisar (primera corrida)"
 
     # 3) Comparar con la línea base
     changed_parts = []

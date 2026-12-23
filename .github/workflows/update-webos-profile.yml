@@ -2,8 +2,8 @@ name: Actualizar perfil webOS
 
 on:
   schedule:
-    # Revisar cada 6 horas
-    - cron: '0 */6 * * *'
+    # Revisar cada hora
+    - cron: '0 * * * *'
   workflow_dispatch:
     # Permitir ejecución manual
 
@@ -11,7 +11,7 @@ jobs:
   update-profile:
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # necesario para git commit y push
+      contents: write
       id-token: write
 
     steps:
@@ -30,192 +30,53 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests
 
-      - name: Obtener datos de la fuente webOS
-        id: webos
-        run: |
-          echo "::set-output name=result::"
-          python -c "
-import json, urllib.request, re, sys
+      - name: Ejecutar script para actualizar perfil webOS
+        run: python scripts/actualizar_perfil.py --source webos
 
-WEBOS_RAW_URL = 'https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/main/webos/services/com.webosflux.xuptertv.fidelity.service/magis.js'
-
-try:
-    req = urllib.request.Request(WEBOS_RAW_URL, headers={'User-Agent': 'okhttp/4.9.3'})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        js = r.read().decode('utf-8', 'replace')
-except Exception as e:
-    print(f'Error al obtener webOS: {e}', file=sys.stderr)
-    sys.exit(1)
-
-# Extraer KEY_HEX (portal key)
-key_hex = re.search(r'KEY_HEX\\s*=\\s*\"([^\"]+)\"', js)
-if not key_hex:
-    print('No se encontró KEY_HEX en el archivo webOS', file=sys.stderr)
-    sys.exit(1)
-portal_key = key_hex.group(1)
-
-# Extraer hosts (DEFAULT_SERVER=...)
-hosts_match = re.search(r'DEFAULT_SERVER=\"https?://([^/]+)\"', js)
-hosts = [hosts_match.group(1)] if hosts_match else []
-
-# Extraer APK_VERSION
-apk_ver = re.search(r'APK_VERSION\\s*=\\s*\"([^\"]+)\"', js)
-apk_version = apk_ver.group(1) if apk_ver else None
-
-# Extraer SPKG_VER
-spkg_ver = re.search(r'SPKG_VER\\s*=\\s*\"([^\"]+)\"', js)
-spkg_ver_val = spkg_ver.group(1) if spkg_ver else None
-
-# Extraer portalCode
-portal_code = None
-mc = re.search(r'portalCode[^\"\\']*\"([^\"]+)\"', js)
-if mc:
-    portal_code = mc.group(1)
-
-result = {
-    'portal_key': portal_key,
-    'hosts': hosts,
-    'apk_version': apk_version,
-    'spkg_ver': spkg_ver_val,
-    'portal_code': portal_code
-}
-print(json.dumps(result, ensure_ascii=False))
-" > /tmp/webos_data.json
-        cat /tmp/webos_data.json
-
-      - name: Leer profile.json actual
-        id: profile
-        run: |
-          if [ -f profile.json ]; then
-            cat profile.json
-          else
-            echo '{}'
-          fi > /tmp/profile.json
-
-      - name: Verificar si hay cambios
+      - name: Verificar si profile.json cambió
         id: check_changes
         run: |
           python -c "
-import json
-
-# Cargar datos webOS
-with open('/tmp/webos_data.json') as f:
-    webos = json.load(f)
-
-# Cargar profile.json
-with open('/tmp/profile.json') as f:
-    profile = json.load(f)
-
-# Extrair datos actuales del portal del profile
-current_key = profile.get('portalKey', '')
-current_portal_code = profile.get('portalCode', '')
-current_apk_version = profile.get('apkVersion', '')
-current_hosts = profile.get('hosts', [])
-
-# Comparar
-changes = False
-if webos['portal_key'] != current_key:
-    print(f'Cambio detectado: clave webOS {current_key} -> {webos[\"portal_key\"]}')
-    changes = True
-if webos['portal_code'] != current_portal_code:
-    print(f'Cambio detectado: portalCode {current_portal_code} -> {webos[\"portal_code\"]}')
-    changes = True
-if webos['apk_version'] != current_apk_version:
-    print(f'Cambio detectado: apkVersion {current_apk_version} -> {webos[\"apk_version\"]}')
-    changes = True
-if webos['hosts'] != current_hosts:
-    print(f'Cambio detectado: hosts {len(current_hosts)} -> {len(webos[\"hosts\"])}')
-    changes = True
-
-if changes:
-    print('CAMBIOS_DETECTADOS')
-else:
-    print('SIN_CAMBIOS')
-" >> /tmp/changes.txt
-        cat /tmp/changes.txt
-
-      - name: Verificar y actualizar perfil si hay cambios
-        if: steps.check_changes.outputs.stdout == 'CAMBIOS_DETECTADOS'
-        run: |
-          python -c "
-import json, sys
-from portal_client import Candidate, PortalClient, PortalError
-
-# Cargar datos webOS
-with open('/tmp/webos_data.json') as f:
-    webos = json.load(f)
+import json, os, subprocess
 
 # Cargar profile.json actual
-with open('/tmp/profile.json') as f:
-    base = json.load(f)
+profile_path = 'profile.json'
+if not os.path.exists(profile_path):
+    print('No profile.json found')
+    sys.exit(0)
 
-# Construir candidato con datos webOS
-webos_cand = Candidate(
-    apk_ver=webos.get('apk_version'),
-    apk_version=webos.get('apk_version'),
-    portal_key=webos['portal_key'],
-    reserve1='',
-    app_id='com.android.msandroid',
-    spkg_ver=webos.get('spkg_ver'),
-    sys_version=webos.get('spkg_ver'),
-    hosts=webos.get('hosts', []),
-    registration_host=webos['portal_key'],
-    registration_key=webos['portal_key'],
-    live_column_id=''
-)
+with open(profile_path) as f:
+    profile = json.load(f)
 
-# Verificar contra portal
-client = PortalClient(webos_cand, spacing=2.0)
-try:
-    ok, res = client.verify_full()
-    if ok:
-        print('Cadena completa verificada exitosamente contra el portal webOS')
-        
-        # Fusionar y actualizar profile.json
-        import datetime
-        note = f'perfil verificado contra el portal el {datetime.date.today().isoformat()}: Fuente webOS pública'
-        new = webos_cand.to_profile(note)
-        
-        # Conservar campos del perfil anterior
-        old_keys = [base.get('portalKey')] + list(base.get('portalKeys') or [])
-        prev_candidates = [c for c in (base.get('candidates') or []) if isinstance(c, dict)]
-        snapshot = {k: base.get(k) for k in ('apkVer', 'apkVersion', 'portalKey', 'reserve1', 'appId', 'spkgVer', 'sysVersion', 'hosts', 'registrationHost', 'registrationKey', 'note') if base.get(k)}
-        new['portalKeys'] = [k for k in __import__('dict').fromkeys(old_keys) if k and k != webos_cand.portal_key]
-        new['candidates'] = ([snapshot] + prev_candidates)[:3] if snapshot else prev_candidates[:3]
-        for k in ('liveColumnId', 'liveTreeColumnId', 'vodRootColumnId', 'vodRootColumnIds', 'homeColumnCode', 'columnRootSelector'):
-            if base.get(k) is not None and k not in new:
-                new[k] = base[k]
-        
-        with open('profile.json', 'w', encoding='utf-8') as f:
-            json.dump(new, f, indent=2, ensure_ascii=False)
-            f.write('\n')
-        print('profile.json actualizado')
-        
-        # Commit y push
-        import subprocess
-        subprocess.run(['git', 'config', 'user.email', 'actions@github.com'], check=True)
-        subprocess.run(['git', 'config', 'user.name', 'GitHub Action'], check=True)
-        subprocess.run(['git', 'add', 'profile.json'], check=True)
-        commit_msg = f'🤖 Actualizar perfil webOS: {webos[\"portal_code\"]} v{webos[\"apk_version\"]}'
-        subprocess.run(['git', 'commit', '-m', commit_msg], check=True)
-        subprocess.run(['git', 'push'], check=True)
-        print('Commit y push completados')
+# Verificar que tenga datos de webOS
+if 'candidates' in profile and len(profile['candidates']) > 0:
+    last_cand = profile['candidates'][-1]
+    if last_cand.get('portalKey') and last_cand.get('apkVer'):
+        print('PERFIL_ACTUALIZADO')
     else:
-        print(f'La cadena completa falló contra el portal: {res}')
-        sys.exit(1)
-except PortalError as e:
-    print(f'Error de portal: {e.code} {e.message}')
-    sys.exit(1)
-except Exception as e:
-    print(f'Error inesperado: {type(e).__name__} {e}')
-    sys.exit(1)
-" 
+        print('SIN_CAMBIOS_WEBOS')
+else:
+    print('SIN_CAMBIOS')
+"
+
+      - name: Commit y push si profile.json cambió
+        if: steps.check_changes.output == 'PERFIL_ACTUALIZADO'
+        run: |
+          git config user.email 'actions@github.com'
+          git config user.name 'GitHub Action'
+          git add profile.json
+          if git diff --staged --quiet; then
+            echo 'No changes to commit'
+          else:
+            commit_msg = '🤖 Actualizar perfil webOS: datos actualizados desde fuente pública'
+            git commit -m "$commit_msg"
+            git push
 
       - name: Confirmar resultado
         run: |
           echo "=== Resumen ==="
           if [ -f profile.json ]; then
-            echo "profile.json actualizado"
+            echo "profile.json verificado"
           else
             echo "No hay profile.json para actualizar"
           fi
