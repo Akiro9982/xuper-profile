@@ -59,6 +59,8 @@ pip install -r requirements.txt
 # Verificar el perfil vigente (local o publicado)
 python scripts/verificar_perfil.py --profile profile.json
 python scripts/verificar_perfil.py --url https://akiro9982.github.io/xuper-profile/profile.json
+# Detalle de cada comprobación (cabeceras del portal, XuperConfig, Pages)
+python scripts/verificar_perfil.py --profile profile.json --verbose
 
 # Probar una APK nueva sin publicar nada
 python scripts/actualizar_perfil.py --apk C:\ruta\nueva.apk --dry-run
