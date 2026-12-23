@@ -55,6 +55,51 @@ from portal_client import Candidate, PortalClient, PortalError, RETIRED  # noqa:
 UA = "okhttp/4.9.3"
 MARKET = "http://jetsb.hgwtqrpmo.com/MarketServer/update"
 MIHOGAR_DEFAULT_URL = "https://mitvhogar.com/tvp/ultima.apk"
+WEBOS_RAW_URL = "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/main/webos/services/com.webosflux.xuptertv.fidelity.service/magis.js"
+
+def _fetch_webos_data() -> dict | None:
+    """Extrae datos clave de la fuente webOS pública.
+    Devuelve dict con portal_key, hosts, portal_code, apk_version, spkg_ver, client_meta_salt o None en error."""
+    try:
+        req = urllib.request.Request(WEBOS_RAW_URL, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            js = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        print(f"webos: no se pudo obtener datos ({e})")
+        return None
+    # Extraer KEY_HEX (portal key)
+    import re
+    key_hex = re.search(r'KEY_HEX\s*=\s*"([^"]+)"', js)
+    if not key_hex:
+        print("webos: no se encontró KEY_HEX en el archivo")
+        return None
+    # Extraer hosts (lista de hosts tras DEFAULT_SERVER=)
+    hosts_match = re.search(r'DEFAULT_SERVER="https?://([^/]+)"', js)
+    hosts = [hosts_match.group(1)] if hosts_match else []
+    # Extraer APK_VERSION y SPKG_VER
+    apk_ver = re.search(r'APK_VERSION\s*=\s*"([^"]+)"', js)
+    spkg_ver = re.search(r'SPKG_VER\s*=\s*"([^"]+)"', js)
+    # Extraer CLIENT_META_SALT
+    salt_match = re.search(r'CLIENT_META_SALT\s*=\s*"([^"]+)"', js)
+    client_meta_salt = salt_match.group(1) if salt_match else None
+    # portalCode: intentaremos extraerlo pero si falla es None
+    portal_code = None
+    # Patrón simple: portalCode seguido de valor
+    mc = re.search(r'portalCode[^"]*"([^"]+)"', js)
+    if not portal_code:
+        mc = re.search(r'portalCode\s*\[([a-zA-Z0-9]+)\]', js)
+        if mc:
+            portal_code = mc.group(1)
+    print(f"webos: datos extraídos - key={key_hex.group(1)[:8]}… hosts={hosts} portalCode={portal_code}")
+    return {
+        "portal_key": key_hex.group(1),
+        "hosts": hosts,
+        "portal_code": portal_code,
+        "apk_version": apk_ver.group(1) if apk_ver else None,
+        "spkg_ver": spkg_ver.group(1) if spkg_ver else None,
+        "client_meta_salt": client_meta_salt,
+    }
+
 # Builds que la familia Mi Hogar/framework usa en cabecera/cuerpo aunque el
 # literal no aparezca en el dex (la cabecera la pone el interceptor).
 MIHOGAR_BUILDS = ["49920", "49902", "43404"]
@@ -392,8 +437,8 @@ def main() -> int:
     ap.add_argument("--state", default="state.json")
     ap.add_argument("--apk", help="APK local ya descargado (modo manual/dispatch)")
     ap.add_argument("--apk-url", help="URL directa del APK")
-    ap.add_argument("--source", choices=["mihogar", "market", "auto"], default="mihogar",
-                    help="fuente por defecto: mihogar (ultima.apk), market o auto (prueba ambas con fallback)")
+    ap.add_argument("--source", choices=["mihogar", "market", "auto", "webos"], default="mihogar",
+                    help="fuente por defecto: mihogar (ultima.apk), market, auto o webos (fuente pública). webos: usa la fuente publica webOS (clave, build, hosts del magis.js).")
     ap.add_argument("--market", action="store_true", help="atajo legacy de --source market")
     ap.add_argument("--fallback-market", action="store_true", help="si Mi Hogar no aporta claves nuevas, probar el market")
     ap.add_argument("--mihogar-url", default=MIHOGAR_DEFAULT_URL,
@@ -454,6 +499,33 @@ def main() -> int:
         md5 = download(args.mihogar_url, apk_path)
         mihogar_entry = {**now, "md5": md5}
         source_label = f"mihogar ultima.apk (md5 {md5}, etag {now.get('etag')})"
+    elif args.source == "webos":  # fuente pública webOS (magis.js)
+        webos_data = _fetch_webos_data()
+        if not webos_data:
+            summary_line("## ⚠️ webOS: no se pudieron obtener datos\nNo se pudo extraer la fuente pública webOS.\n\n"
+                         "No se ha tocado profile.json.")
+            return 0
+        # Usar los datos webOS como candidatos directamente
+        # Construir un Candidate con los datos extraídos
+        from portal_client import Candidate
+        webos_cand = Candidate(
+            apk_ver=webos_data.get("apk_version"),
+            apk_version=webos_data.get("apk_version"),
+            portal_key=webos_data["portal_key"],
+            reserve1="",
+            app_id="com.android.msandroid",  # appId por defecto de webOS
+            spkg_ver=webos_data.get("spkg_ver"),
+            sys_version=webos_data.get("spkg_ver"),
+            hosts=webos_data.get("hosts", []),
+            registration_host=webos_data.get("portal_key"),
+            registration_key=webos_data["portal_key"],
+            live_column_id=""
+        )
+        # Construir candidates list con este único candidato
+        cands = [webos_cand]
+        source_label = f"webOS pública KEY={webos_data['portal_key'][:8]}… hosts={len(webos_data.get('hosts', []))} portalCode={webos_data.get('portal_code')}"
+        print(f"webOS: candidato único creado - clave={webos_data['portal_key'][:8]}… "
+              f"build={webos_data.get('apk_version')} hosts={webos_data.get('hosts')}")
     else:
         # market o auto: usar misma lógica de adquisición que --fallback-market
         if args.source == "market" or (args.source == "auto" and not args.fallback_market):
@@ -500,7 +572,17 @@ def main() -> int:
         # y source == auto usa Mi Hogar → market si es necesario
 
     fallback_done = False
+    is_webos = source_label and "webOS" in source_label
+    builds = []  # Inicializar builds (necesario para el caso webOS)
     while True:
+        if is_webos:
+            # Para webOS ya tenemos los candidatos listos, no necesidad de extract_from_apk
+            print(f"webOS: usando candidatos pre-extractados de la fuente pública")
+            # Los candidatos ya fueron creados antes de este bloque
+            # Marcar que ya tenemos material nuevo
+            new_material = True
+            ex = None  # No hay APK para webOS
+            break
         print(f"extrayendo candidatos de {source_label}…")
         ex = extract_from_apk(apk_path)
         print(f"package={ex.package} version={ex.version_name} ({ex.version_code}) "
@@ -534,13 +616,20 @@ def main() -> int:
             return 2
         break
 
-    builds = list(ex.builds)
-    if (mihogar_entry is not None or source_label.startswith("mihogar")
-            or ex.package == "com.android.mgstxNF"):
-        builds = list(dict.fromkeys(MIHOGAR_BUILDS + builds))
-    retired = set(state.get("retiredKeys") or [])
-    cands = build_candidates(base, ex.keys, builds, retired=retired)
-    print(f"candidatos: {len(cands)} (claves nuevas: {len(new_keys)}, retiradas omitidas: {len(retired)})")
+    if is_webos:
+        # Para webOS, builds vienen de los datos extraídos, no del APK
+        builds = list(dict.fromkeys(builds or []))
+        retired = set(state.get("retiredKeys") or [])
+        cands = build_candidates(base, [], builds, retired=retired)
+        print(f"candidatos: {len(cands)} (sin claves del APK, usando data webOS)")
+    else:
+        builds = list(ex.builds)
+        if (mihogar_entry is not None or source_label.startswith("mihogar")
+                or ex.package == "com.android.mgstxNF"):
+            builds = list(dict.fromkeys(MIHOGAR_BUILDS + builds))
+        retired = set(state.get("retiredKeys") or [])
+        cands = build_candidates(base, ex.keys, builds, retired=retired)
+        print(f"candidatos: {len(cands)} (claves nuevas: {len(new_keys)}, retiradas omitidas: {len(retired)})")
     verified_cache: dict = {}
     winner, res, errors, infos = verify_candidates(cands, cache=verified_cache)
 

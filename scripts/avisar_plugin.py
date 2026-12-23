@@ -39,8 +39,10 @@ BASELINE_PATH = os.environ.get(
 
 # URLs del repo público
 GITRAW_CONFIG = "https://raw.githubusercontent.com/xuper-plugin/kino-plugin-xuper/main/src/config.js"
+GITRAW_KINO = "https://raw.githubusercontent.com/xuper-plugin/kino-plugin-xuper/main/src/config.js"
 GITRAW_PLUGIN = "https://raw.githubusercontent.com/xuper-plugin/kino-plugin-xuper/main/plugin.js"
 GITRAW_KINO_PLUGIN = "https://raw.githubusercontent.com/xuper-plugin/kino-plugin-xuper/main/kino-plugin.json"
+GITRAW_WEBOS = "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/main/webos/services/com.webosflux.xuptertv.fidelity.service/magis.js"
 
 
 def _fetch(url: str, timeout: int = 15) -> str | None:
@@ -102,6 +104,56 @@ def _extract_kino_plugin_json(text: str) -> dict:
         return json.loads(text)
     except Exception:
         return {}
+
+
+def _extract_webos_data(text: str) -> dict | None:
+    """Extrae datos del portal del archivo magis.js de webOS.
+
+    Este script de terceros contiene:
+    - KEY_HEX: clave portal en hex
+    - HOSTS: lista de hosts
+    - PORTAL_CODE: código del portal
+    - APP_ID, APK_VERSION, SPKG_VER
+    - CLIENT_META_SALT para derivar la clave
+    """
+    data = {}
+    # Extraer KEY_HEX (clave portal)
+    m = re.search(r'KEY_HEX\s*=\s*"([^"]+)"', text)
+    if m:
+        data["portal_key"] = m.group(1)
+    # Extraer HOSTS
+    m = re.search(r'HOSTS\s*=\s*\[([^\]]+)\]', text)
+    if m:
+        hosts_text = m.group(1)
+        hosts = re.findall(r'"([a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,})"', hosts_text)
+        if hosts:
+            data["hosts"] = hosts
+    # Extraer PORTAL_CODE
+    m = re.search(r'PORTAL_CODE\s*=\s*"([^"]+)"', text)
+    if m:
+        data["portal_code"] = m.group(1)
+    # Extraer APP_ID
+    m = re.search(r'APP_ID\s*=\s*"([^"]+)"', text)
+    if m:
+        data["app_id"] = m.group(1)
+    # Extraer APK_VERSION
+    m = re.search(r'APK_VERSION\s*=\s*"([^"]+)"', text)
+    if m:
+        data["apk_version"] = m.group(1)
+    # Extraer SPKG_VER
+    m = re.search(r'SPKG_VER\s*=\s*"([^"]+)"', text)
+    if m:
+        data["spkg_ver"] = m.group(1)
+    # Extraer CLIENT_META_SALT
+    m = re.search(r'CLIENT_META_SALT\s*=\s*"([^"]+)"', text)
+    if m:
+        data["client_meta_salt"] = m.group(1)
+    # Marcar que tiene datos del portal
+    if data:
+        data["has_salt"] = "CLIENT_META_SALT" in text
+        data["has_hosts"] = "hosts" in data
+        data["has_portal_code"] = "portal_code" in data
+    return data if data else None
 
 
 def _parse_hosts_from_text(text: str) -> list[str] | None:
@@ -212,27 +264,36 @@ def _compare_portal_data(
     remote_build = remote.get("min_kino_floor") or remote.get("plugin_version", "")
 
     # 1) Si no hay datos del portal en el repo
-    if not remote.get("hosts") and not remote.get("config", {}).get("DEFAULT_SERVER"):
+    # Considerar hosts de todas las fuentes: config, plugin, kino, webos
+    remote_has_any_hosts = bool(
+        remote.get("hosts")
+        or remote.get("config", {}).get("hosts_raw")
+        or remote.get("plugin", {}).get("hosts")
+        or remote.get("webos", {}).get("hosts")
+    )
+    if not remote_has_any_hosts and not remote.get("config", {}).get("DEFAULT_SERVER"):
         return False, "sin datos del portal en el repo, no concluyente"
 
     # 2) Primera corrida: no hay línea base, la guardamos y salimos 0
-    if baseline is None:
-        _save_baseline(
-            {
-                "hosts": remote.get("hosts", []),
-                "portal_key": remote.get("portal_key", current_portal_key),
-                "plugin_version": remote_plugin_version or current_plugin_version,
-                "portal_code": portal_code,
-                "has_salt": remote.get("has_salt", False),
-                "build": remote_build,
-            }
-        )
-        return False, "línea base guardada; sin cambios que avisar (primera corrida)"
+    # Considerar portal_key tanto de config como de webOS
+    remote_portal_key = remote.get("portal_key") or remote.get("webos", {}).get("portal_key")
+    remote_has_salt = remote.get("has_salt", False) or remote.get("webos", {}).get("has_salt", False)
+    _save_baseline(
+        {
+            "hosts": remote.get("hosts", []),
+            "portal_key": remote_portal_key,
+            "plugin_version": remote_plugin_version or current_plugin_version,
+            "portal_code": portal_code or remote.get("webos", {}).get("portal_code"),
+            "has_salt": remote_has_salt,
+            "build": remote_build,
+        }
+    )
+    return False, "línea base guardada; sin cambios que avisar (primera corrida)"
 
     # 3) Comparar con la línea base
     changed_parts = []
 
-    # Comparar hosts
+    # Comparar hosts (incluye hosts de webOS)
     baseline_hosts = baseline.get("hosts", [])
     remote_hosts_list = remote.get("hosts", [])
     if baseline_hosts != remote_hosts_list:
@@ -240,10 +301,17 @@ def _compare_portal_data(
 
     # Comparar clave portal
     baseline_key = baseline.get("portal_key") or ""
-    if baseline_key != current_portal_key:
+    # Considerar clave tanto del perfil como de webOS
+    remote_portal_key = remote.get("portal_key") or remote.get("webos", {}).get("portal_key")
+    if baseline_key != current_portal_key and baseline_key != remote_portal_key:
         baseline_key_display = (baseline_key[:8] + "…") if baseline_key else "ninguna"
         current_key_display = (current_portal_key[:8] + "…") if current_portal_key else "ninguna"
         changed_parts.append(f"portalKey cambió de {baseline_key_display} a {current_key_display}")
+    # Si webOS tiene clave y perfil no, o viceversa
+    elif baseline_key == current_portal_key and remote.get("webos", {}).get("portal_key") and baseline_key != remote.get("webos", {}).get("portal_key"):
+        baseline_key_display = (baseline_key[:8] + "…") if baseline_key else "ninguna"
+        webos_key_display = (remote["webos"]["portal_key"][:8] + "…") if remote["webos"].get("portal_key") else "ninguna"
+        changed_parts.append(f"portalKey webOS cambió de {baseline_key_display} a {webos_key_display}")
 
     # Comparar build
     baseline_build = baseline.get("build", "")
@@ -252,8 +320,12 @@ def _compare_portal_data(
 
     # Comparar portalCode
     baseline_pc = baseline.get("portal_code")
+    # webOS también tiene portalCode
+    remote_portal_code = remote.get("portal_code") or remote.get("webos", {}).get("portal_code")
     if portal_code and baseline_pc != portal_code:
         changed_parts.append(f"portalCode: base={baseline_pc} remoto={portal_code}")
+    if baseline_pc != remote_portal_code and not changed_parts:
+        changed_parts.append(f"portalCode webOS: base={baseline_pc} remoto={remote_portal_code}")
 
     # Comparar salt presence
     baseline_salt = baseline.get("has_salt", False)
@@ -268,6 +340,25 @@ def _compare_portal_data(
         changed_parts.append(
             f"pluginVersion: base={baseline_pv} remoto={remote_plugin_version}"
         )
+
+    # Comparar datos adicionales de webOS
+    # AppID
+    baseline_app_id = profile.get("appId", "")
+    remote_app_id = remote.get("app_id") or remote.get("webos", {}).get("app_id")
+    if baseline_app_id != remote_app_id:
+        changed_parts.append(f"appId: base={baseline_app_id} remoto={remote_app_id}")
+
+    # SPKG_VER
+    baseline_spkg = profile.get("spkgVer", "") or state.get("spkgVer", "")
+    remote_spkg = remote.get("spkg_ver") or remote.get("webos", {}).get("spkg_ver")
+    if baseline_spkg != remote_spkg:
+        changed_parts.append(f"spkgVer: base={baseline_spkg} remoto={remote_spkg}")
+
+    # APK_VERSION
+    baseline_apk = profile.get("apkVersion", "") or profile.get("apkVer", "")
+    remote_apk = remote.get("apk_version") or remote.get("webos", {}).get("apk_version")
+    if baseline_apk != remote_apk:
+        changed_parts.append(f"apkVersion: base={baseline_apk} remoto={remote_apk}")
 
     if changed_parts:
         mensaje = "Cambios detectados en los datos del portal:\n" + "\n".join(
@@ -288,11 +379,13 @@ def main() -> int:
     config_text = _fetch(GITRAW_CONFIG)
     plugin_text = _fetch(GITRAW_PLUGIN)
     kino_text = _fetch(GITRAW_KINO_PLUGIN)
+    webos_text = _fetch(GITRAW_WEBOS)
 
     remote = {
         "config": {},
         "plugin": {},
         "kino_plugin": {},
+        "webos": {},
         "hosts": None,
         "portal_key": None,
         "has_salt": False,
@@ -308,6 +401,13 @@ def main() -> int:
         remote["plugin"] = _extract_plugin_js(plugin_text)
     if kino_text:
         remote["kino_plugin"] = _extract_kino_plugin_json(kino_text)
+    if webos_text:
+        remote["webos"] = _extract_webos_data(webos_text)
+        # Combinar hosts de webOS con otras fuentes
+        if remote["webos"].get("hosts"):
+            all_hosts_from_webos = remote["webos"]["hosts"]
+        else:
+            all_hosts_from_webos = []
 
     # Combinar hosts de todas las fuentes
     all_hosts = []
@@ -317,6 +417,8 @@ def main() -> int:
         )
     if remote["plugin"].get("hosts"):
         all_hosts.extend(remote["plugin"]["hosts"])
+    if remote["webos"].get("hosts"):
+        all_hosts.extend(remote["webos"]["hosts"])
     if remote["kino_plugin"].get("capabilities", []) and "identity" in str(
         remote["kino_plugin"].get("capabilities")
     ):
@@ -324,23 +426,16 @@ def main() -> int:
 
     remote["hosts"] = all_hosts if all_hosts else None
 
-    # 2) Cargar/guardar línea base
+    # 2) Cargar línea base y comparar
     baseline = _load_baseline()
-
-    # 3) Comparar
     cambio, mensaje = _compare_portal_data(local, remote, baseline)
 
     if cambio:
         print(mensaje)
         return 1
 
-    if baseline is None:
-        # Primera corrida ya guardó la línea base arriba en _compare_portal_data
-        # Pero necesitamos asegurar que se mostró el mensaje
-        print(mensaje)
-        return 0
-
     # Ya debería haber salido arriba, pero por si acaso
+    # Si baseline es None, _compare_portal_data ya guardó la línea base y retornó el mensaje
     print(mensaje)
     return 0
 
