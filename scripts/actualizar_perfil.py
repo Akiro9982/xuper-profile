@@ -392,16 +392,15 @@ def main() -> int:
     ap.add_argument("--state", default="state.json")
     ap.add_argument("--apk", help="APK local ya descargado (modo manual/dispatch)")
     ap.add_argument("--apk-url", help="URL directa del APK")
-    ap.add_argument("--source", choices=["mihogar", "market"], default="mihogar",
-                    help="fuente por defecto: mihogar (ultima.apk) o market")
+    ap.add_argument("--source", choices=["mihogar", "market", "auto"], default="mihogar",
+                    help="fuente por defecto: mihogar (ultima.apk), market o auto (prueba ambas con fallback)")
     ap.add_argument("--market", action="store_true", help="atajo legacy de --source market")
+    ap.add_argument("--fallback-market", action="store_true", help="si Mi Hogar no aporta claves nuevas, probar el market")
     ap.add_argument("--mihogar-url", default=MIHOGAR_DEFAULT_URL,
                     help="URL del updater propio de Mi Hogar")
     ap.add_argument("--packages", default=",".join(DEFAULT_PACKAGES))
     ap.add_argument("--force-download", action="store_true",
                     help="descargar aunque el md5/huella no haya cambiado (reintento manual)")
-    ap.add_argument("--fallback-market", action="store_true",
-                    help="si Mi Hogar no aporta claves nuevas, probar el market")
     ap.add_argument("--dry-run", action="store_true", help="no escribir profile.json ni state.json")
     args = ap.parse_args()
 
@@ -455,15 +454,50 @@ def main() -> int:
         md5 = download(args.mihogar_url, apk_path)
         mihogar_entry = {**now, "md5": md5}
         source_label = f"mihogar ultima.apk (md5 {md5}, etag {now.get('etag')})"
-    else:  # market
-        got = acquire_market(state, args, tmpdir)
-        if not got:
-            if not args.dry_run:
-                with open(args.state, "w", encoding="utf-8") as f:
-                    json.dump(state, f, indent=2, ensure_ascii=False)
-            summary_line("## Actualización de perfil\nSin cambios en el market; nada que hacer.")
-            return 0
-        apk_path, source_label, market_entry = got
+    else:
+        # market o auto: usar misma lógica de adquisición que --fallback-market
+        if args.source == "market" or (args.source == "auto" and not args.fallback_market):
+            # Fuente directa: market o auto sin forzarlo a Mi Hogar primero
+            got = acquire_market(state, args, tmpdir)
+            if not got:
+                summary_line("## Actualización de perfil\nSin cambios en market; nada que hacer.")
+                return 0
+            apk_path, source_label, market_entry = got
+        else:
+            # source == auto con fallback: primero Mi Hogar, si falla o sin material → market
+            # Intentar Mi Hogar primero
+            try:
+                now = mihogar_probe(args.mihogar_url)
+            except Exception as e:
+                print(f"mihogar: HEAD falló ({e}); probando market")
+                now = None
+            seen = state.get("mihogar") or {}
+            if not seen:
+                state["mihogar"] = {**now, "status": "baseline"} if now else {}
+                print(f"mihogar: línea base {'registrada' if now else 'falló'} — sin descarga")
+            if now:
+                if not mihogar_changed(seen, now) and not args.force_download:
+                    print(f"mihogar: sin cambios (etag={now.get('etag')}, len={now.get('length')})")
+                else:
+                    print(f"mihogar: NUEVA huella {now} → descargando")
+                    apk_path = os.path.join(tmpdir, "mihogar.apk")
+                    md5 = download(args.mihogar_url, apk_path)
+                    mihogar_entry = {**now, "md5": md5}
+                    source_label = f"mihogar ultima.apk (md5 {md5}, etag {now.get('etag')})"
+            # Si Mi Hogar falló o sin material nuevo, probar market
+            if not now or args.fallback_market:
+                print("Mi Hogar sin material nuevo o falló; probando market...")
+                got = acquire_market(state, args, tmpdir)
+                if got:
+                    apk_path, source_label, market_entry = got
+                else:
+                    summary_line("## Actualización de perfil\nSin cambios en market; nada que hacer.")
+                    return 0
+            else:
+                # Mi Hogar tiene material, usarlo
+                source_label = f"mihogar ultima.apk (md5 {mihogar_entry.get('md5')}, etag {mihogar_entry.get('etag')})" if mihogar_entry else "mihogar ultima.apk"
+        # Fallback market ya no necesario aquí: la lógica de arriba ya cubre --fallback-market
+        # y source == auto usa Mi Hogar → market si es necesario
 
     fallback_done = False
     while True:

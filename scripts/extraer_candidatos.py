@@ -186,18 +186,29 @@ def extract_from_apk(path: str) -> Extraction:
                         ex.add_key(derive_key(s).hex())
                     except Exception:
                         pass
-        # 2) Dex y .so: literales hex48, UUIDs del framework y patrón apkVer
+        # 2) Dex y .so: literales hex48, UUIDs del marco y patrón apkVer
         uuid_noted = False
         for name in names:
             if name.endswith(".dex") or name.endswith(".so"):
                 blob = zf.read(name).decode("latin-1")
                 for m in HEX48.finditer(blob):
                     ex.add_key(m.group(0))
+                # Búsqueda específica de Mi Hogar: la cadena salt CLIENT_META_SALT
+                # (213f24ac-14b7-4c03-a209-383ead1b014f) que al derivarse con derive_key
+                # produce el portalKey real (db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b).
+                SALT_MIHOGAR = "213f24ac-14b7-4c03-a209-383ead1b014f"
+                if SALT_MIHOGAR in blob:
+                    try:
+                        derived = derive_key(SALT_MIHOGAR).hex()
+                        ex.add_key(derived)
+                        ex.notes.append("PORTAL_KEY de Mi Hogar derivado de salt CLIENT_META_SALT del código")
+                    except Exception as e:
+                        ex.notes.append(f"Salt Mi Hogar presente pero derive_key falló: {e}")
                 for m in UUID_RE.finditer(blob):
                     try:
                         ex.add_key(derive_key(m.group(0)).hex())
                         if not uuid_noted:
-                            ex.notes.append("constante UUID en dex derivada (clave runtime del framework: k2.b.g → fc.b.c)")
+                            ex.notes.append("constante UUID en dex derivada (clave runtime del marco: k2.b.g → fc.b.c)")
                             uuid_noted = True
                     except Exception:
                         pass

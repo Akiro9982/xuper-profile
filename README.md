@@ -67,6 +67,40 @@ python scripts/actualizar_perfil.py --apk C:\ruta\nueva.apk --dry-run
 
 # Igual pero escribiendo profile.json verificado
 python scripts/actualizar_perfil.py --apk C:\ruta\nueva.apk
+
+# Con fuente market (atajo legacy)
+python scripts/actualizar_perfil.py --source market --force-download
+
+# Con modo auto: prueba Mi Hogar primero; si no hay material nuevo, usa market
+python scripts/actualizar_perfil.py --source auto --fallback-market
+
+# Con fuente mihogar (por defecto)
+python scripts/actualizar_perfil.py --source mihogar --fallback-market
+```
+
+## Aviso de cambios del plugin público
+
+Script `scripts/avisar_plugin.py` detecta si el repo público del plugin kino-plugin-xuper tiene cambios respecto a la línea base guardada.
+
+- **Para qué sirve**: avisar cuándo cambian los datos del portal (hosts, build, clave, portalCode, sal, cabeceras) en el repositorio oficial, sin necesidad de copiar código.
+
+- **Cómo correr**:
+  `python scripts/avisar_plugin.py`
+
+- **Primera corrida**: guarda la línea base en `.plugin_baseline.json` y sale 0, sin avisar.
+- **Sin cambios**: sale 0 con mensaje "no hay cambios respecto a la línea base".
+- **Con cambios**: sale 1 e informa qué cambió (hosts, clave, build, portalCode, sal, versión).
+- **Sin datos del portal**: si el repo no publica datos del portal, sale 0 con "sin datos del portal en el repo, no conclusivo".
+
+- **Línea base**: se guarda en `.plugin_baseline.json` en la raíz del proyecto. Puede sobrescribirse con la variable de entorno `PLUGIN_BASELINE_PATH`.
+
+- **Salidas esperadas**:
+  - `0`: sin cambios o primera corrida (línea base guardada).
+  - `1`: detectaron cambios en los datos del portal.
+  - `0`: no hay datos del portal en el repo.
+
+```bash
+python scripts/avisar_plugin.py
 ```
 
 ## Límites honestos

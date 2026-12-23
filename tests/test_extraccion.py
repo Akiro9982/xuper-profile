@@ -96,6 +96,37 @@ def test_mihogar_changed():
     assert not mihogar_changed({"etag": '"a"'}, {"etag": '"a"', "length": 5})
 
 
+def test_mihogar_key_from_salt_in_dex():
+    """Test que el extractor encuentra el salt Mi Hogar en el dex y lo deriva."""
+    from portal_crypto import derive_key
+    from extraer_candidatos import extract_from_apk
+    import tempfile, os, zipfile
+    salt = "213f24ac-14b7-4c03-a209-383ead1b014f"
+    expected_key = derive_key(salt).hex()
+    apk = tempfile.mktemp(suffix=".apk")
+    try:
+        dex = (b"dex\n035\x00" + b"\x00" * 32 +
+               salt.encode() + b"\x00" + b"f" * 48 + b"\x00")
+        with zipfile.ZipFile(apk, "w") as zf:
+            zf.writestr("classes.dex", dex)
+            zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00\x00\x00\x00\x00")
+        ex = extract_from_apk(apk)
+        assert expected_key in ex.keys, f"Expected {expected_key} in {ex.keys}"
+        assert any("Mi Hogar" in n for n in ex.notes), f"Expected Mi Hogar note in {ex.notes}"
+    finally:
+        os.unlink(apk)
+
+
+def test_no_material(tmp_path):
+    apk = tmp_path / "packed.apk"
+    with zipfile.ZipFile(str(apk), "w") as zf:
+        zf.writestr("classes.dex", b"dex cifrado sin literales 1234")
+        zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00\x00\x00\x00\x00")
+    ex = extract_from_apk(str(apk))
+    assert ex.keys == []
+    assert ex.notes  # explica el caso B
+
+
 def test_no_material(tmp_path):
     apk = tmp_path / "packed.apk"
     with zipfile.ZipFile(str(apk), "w") as zf:
