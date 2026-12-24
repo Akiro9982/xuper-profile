@@ -20,6 +20,7 @@ compara.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -27,10 +28,14 @@ import sys
 import urllib.request
 import urllib.error
 
-# Rutas locales
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from webos_source import WebosSourceError, extract_webos_data  # noqa: E402
+
+# Rutas locales (scripts/.. = raíz del repo)
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-PROFILE_PATH = os.path.join(PROJECT_ROOT, "profile.json")
-STATE_PATH = os.path.join(PROJECT_ROOT, "state.json")
+REPO_ROOT = os.path.dirname(PROJECT_ROOT)
+PROFILE_PATH = os.environ.get("PROFILE_PATH", os.path.join(REPO_ROOT, "profile.json"))
+STATE_PATH = os.environ.get("STATE_PATH", os.path.join(REPO_ROOT, "state.json"))
 # Baseline can be overridden via env var for testing
 _BASELINE_ENV = "PLUGIN_BASELINE_PATH"
 BASELINE_PATH = os.environ.get(
@@ -106,54 +111,12 @@ def _extract_kino_plugin_json(text: str) -> dict:
         return {}
 
 
-def _extract_webos_data(text: str) -> dict | None:
-    """Extrae datos del portal del archivo magis.js de webOS.
+def _extract_webos_data(text: str) -> dict:
+    """Extrae y valida los datos del portal de magis.js (helper compartido).
 
-    Este script de terceros contiene:
-    - KEY_HEX: clave portal en hex
-    - HOSTS: lista de hosts
-    - PORTAL_CODE: código del portal
-    - APP_ID, APK_VERSION, SPKG_VER
-    - CLIENT_META_SALT para derivar la clave
+    Lanza WebosSourceError si falta algún campo o no coincide con lo esperado.
     """
-    data = {}
-    # Extraer KEY_HEX (clave portal)
-    m = re.search(r'KEY_HEX\s*=\s*"([^"]+)"', text)
-    if m:
-        data["portal_key"] = m.group(1)
-    # Extraer HOSTS
-    m = re.search(r'HOSTS\s*=\s*\[([^\]]+)\]', text)
-    if m:
-        hosts_text = m.group(1)
-        hosts = re.findall(r'"([a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,})"', hosts_text)
-        if hosts:
-            data["hosts"] = hosts
-    # Extraer PORTAL_CODE
-    m = re.search(r'PORTAL_CODE\s*=\s*"([^"]+)"', text)
-    if m:
-        data["portal_code"] = m.group(1)
-    # Extraer APP_ID
-    m = re.search(r'APP_ID\s*=\s*"([^"]+)"', text)
-    if m:
-        data["app_id"] = m.group(1)
-    # Extraer APK_VERSION
-    m = re.search(r'APK_VERSION\s*=\s*"([^"]+)"', text)
-    if m:
-        data["apk_version"] = m.group(1)
-    # Extraer SPKG_VER
-    m = re.search(r'SPKG_VER\s*=\s*"([^"]+)"', text)
-    if m:
-        data["spkg_ver"] = m.group(1)
-    # Extraer CLIENT_META_SALT
-    m = re.search(r'CLIENT_META_SALT\s*=\s*"([^"]+)"', text)
-    if m:
-        data["client_meta_salt"] = m.group(1)
-    # Marcar que tiene datos del portal
-    if data:
-        data["has_salt"] = "CLIENT_META_SALT" in text
-        data["has_hosts"] = "hosts" in data
-        data["has_portal_code"] = "portal_code" in data
-    return data if data else None
+    return extract_webos_data(text)
 
 
 def _parse_hosts_from_text(text: str) -> list[str] | None:
@@ -222,19 +185,21 @@ def _save_baseline(baseline: dict) -> None:
 
 
 def _load_local() -> dict:
-    """Carga profile.json y state.json locales."""
+    """Carga profile.json y state.json locales (respeta env PROFILE_PATH/STATE_PATH)."""
     local = {"profile": {}, "state": {}}
-    if os.path.exists(PROFILE_PATH):
-        with open(PROFILE_PATH, encoding="utf-8") as f:
+    profile_path = os.environ.get("PROFILE_PATH") or PROFILE_PATH
+    state_path = os.environ.get("STATE_PATH") or STATE_PATH
+    if os.path.exists(profile_path):
+        with open(profile_path, encoding="utf-8") as f:
             local["profile"] = json.load(f)
-    if os.path.exists(STATE_PATH):
-        with open(STATE_PATH, encoding="utf-8") as f:
+    if os.path.exists(state_path):
+        with open(state_path, encoding="utf-8") as f:
             local["state"] = json.load(f)
     return local
 
 
 def _compare_portal_data(
-    local: dict, remote: dict, baseline: dict | None
+    local: dict, remote: dict, baseline: dict | None, dry_run: bool = False
 ) -> tuple[bool, str]:
     """Compara datos del portal. Retorna (cambio_detectado, mensaje)."""
     profile = local["profile"]
@@ -249,8 +214,8 @@ def _compare_portal_data(
 
     # Determinar portalCode del note
     portal_code = None
-    if "portalCode masnew" in note:
-        m = re.search(r"portalCode\s+(\S+)", note)
+    if "portalCode" in note:
+        m = re.search(r"portalCode\s+([A-Za-z0-9_-]+)", note)
         if m:
             portal_code = m.group(1)
 
@@ -279,6 +244,8 @@ def _compare_portal_data(
     if baseline is None:
         remote_portal_key = remote.get("portal_key") or remote.get("webos", {}).get("portal_key")
         remote_has_salt = remote.get("has_salt", False) or remote.get("webos", {}).get("has_salt", False)
+        if dry_run:
+            return False, "--dry-run: sin línea base; no se guarda (primera corrida)"
         _save_baseline(
             {
                 "hosts": remote.get("hosts", []),
@@ -296,7 +263,7 @@ def _compare_portal_data(
 
     # Comparar hosts (incluye hosts de webOS)
     baseline_hosts = baseline.get("hosts", [])
-    remote_hosts_list = remote.get("hosts", [])
+    remote_hosts_list = remote.get("hosts") or []
     if baseline_hosts != remote_hosts_list:
         changed_parts.append(f"hosts: base={baseline_hosts} remoto={remote_hosts_list}")
 
@@ -328,11 +295,14 @@ def _compare_portal_data(
     if baseline_pc != remote_portal_code and not changed_parts:
         changed_parts.append(f"portalCode webOS: base={baseline_pc} remoto={remote_portal_code}")
 
-    # Comparar salt presence
+    # Comparar salt presence (config o webOS)
     baseline_salt = baseline.get("has_salt", False)
-    if baseline_salt != remote.get("has_salt", False):
+    remote_has_salt = bool(
+        remote.get("has_salt", False) or remote.get("webos", {}).get("has_salt", False)
+    )
+    if baseline_salt != remote_has_salt:
         changed_parts.append(
-            f"sal en repo: base={baseline_salt} remoto={remote.get('has_salt', False)}"
+            f"sal en repo: base={baseline_salt} remoto={remote_has_salt}"
         )
 
     # Comparar versión del plugin
@@ -372,6 +342,11 @@ def _compare_portal_data(
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description="Avisa si el plugin público o la fuente webOS cambiaron")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="no guardar la línea base (primera corrida)")
+    args, _ = ap.parse_known_args()
+
     local = _load_local()
     profile = local["profile"]
     state = local["state"]
@@ -402,13 +377,13 @@ def main() -> int:
         remote["plugin"] = _extract_plugin_js(plugin_text)
     if kino_text:
         remote["kino_plugin"] = _extract_kino_plugin_json(kino_text)
-    if webos_text:
-        remote["webos"] = _extract_webos_data(webos_text)
-        # Combinar hosts de webOS con otras fuentes
-        if remote["webos"].get("hosts"):
-            all_hosts_from_webos = remote["webos"]["hosts"]
-        else:
-            all_hosts_from_webos = []
+    if webos_text is not None:
+        try:
+            remote["webos"] = _extract_webos_data(webos_text)
+        except WebosSourceError as e:
+            print(f"ERROR: fuente webOS inválida: {e}", file=sys.stderr)
+            print("No se publica nada; revisa la fuente magis.js.")
+            return 2
 
     # Combinar hosts de todas las fuentes
     all_hosts = []
@@ -429,7 +404,7 @@ def main() -> int:
 
     # 2) Cargar línea base y comparar
     baseline = _load_baseline()
-    cambio, mensaje = _compare_portal_data(local, remote, baseline)
+    cambio, mensaje = _compare_portal_data(local, remote, baseline, dry_run=args.dry_run)
 
     if cambio:
         print(mensaje)

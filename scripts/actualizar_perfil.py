@@ -51,54 +51,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from extraer_candidatos import extract_from_apk          # noqa: E402
 from portal_client import Candidate, PortalClient, PortalError, RETIRED  # noqa: E402
+from webos_source import (  # noqa: E402
+    WEBOS_RAW_URL, WebosSourceError, extract_webos_data, fetch_webos_data,
+)
 
 UA = "okhttp/4.9.3"
 MARKET = "http://jetsb.hgwtqrpmo.com/MarketServer/update"
 MIHOGAR_DEFAULT_URL = "https://mitvhogar.com/tvp/ultima.apk"
-WEBOS_RAW_URL = "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/main/webos/services/com.webosflux.xuptertv.fidelity.service/magis.js"
 
-def _fetch_webos_data() -> dict | None:
-    """Extrae datos clave de la fuente webOS pública.
-    Devuelve dict con portal_key, hosts, portal_code, apk_version, spkg_ver, client_meta_salt o None en error."""
-    try:
-        req = urllib.request.Request(WEBOS_RAW_URL, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            js = r.read().decode("utf-8", "replace")
-    except Exception as e:
-        print(f"webos: no se pudo obtener datos ({e})")
-        return None
-    # Extraer KEY_HEX (portal key)
-    import re
-    key_hex = re.search(r'KEY_HEX\s*=\s*"([^"]+)"', js)
-    if not key_hex:
-        print("webos: no se encontró KEY_HEX en el archivo")
-        return None
-    # Extraer hosts (lista de hosts tras DEFAULT_SERVER=)
-    hosts_match = re.search(r'DEFAULT_SERVER="https?://([^/]+)"', js)
-    hosts = [hosts_match.group(1)] if hosts_match else []
-    # Extraer APK_VERSION y SPKG_VER
-    apk_ver = re.search(r'APK_VERSION\s*=\s*"([^"]+)"', js)
-    spkg_ver = re.search(r'SPKG_VER\s*=\s*"([^"]+)"', js)
-    # Extraer CLIENT_META_SALT
-    salt_match = re.search(r'CLIENT_META_SALT\s*=\s*"([^"]+)"', js)
-    client_meta_salt = salt_match.group(1) if salt_match else None
-    # portalCode: intentaremos extraerlo pero si falla es None
-    portal_code = None
-    # Patrón simple: portalCode seguido de valor
-    mc = re.search(r'portalCode[^"]*"([^"]+)"', js)
-    if not portal_code:
-        mc = re.search(r'portalCode\s*\[([a-zA-Z0-9]+)\]', js)
-        if mc:
-            portal_code = mc.group(1)
-    print(f"webos: datos extraídos - key={key_hex.group(1)[:8]}… hosts={hosts} portalCode={portal_code}")
-    return {
-        "portal_key": key_hex.group(1),
-        "hosts": hosts,
-        "portal_code": portal_code,
-        "apk_version": apk_ver.group(1) if apk_ver else None,
-        "spkg_ver": spkg_ver.group(1) if spkg_ver else None,
-        "client_meta_salt": client_meta_salt,
-    }
+
+def _fetch_webos_data() -> dict:
+    """Descarga y valida magis.js con el helper compartido (webos_source).
+
+    Lanza WebosSourceError si falla la red o faltan datos esperados.
+    """
+    return fetch_webos_data(WEBOS_RAW_URL)
 
 # Builds que la familia Mi Hogar/framework usa en cabecera/cuerpo aunque el
 # literal no aparezca en el dex (la cabecera la pone el interceptor).
@@ -412,6 +379,51 @@ def verify_incumbent(base: dict, cache: dict | None = None
     return ok, cand, res
 
 
+def apply_trusted_webos(base: dict, cand: Candidate, data: dict, source_label: str,
+                        args) -> int:
+    """Modo confianza (--confiar-fuente): publica los datos de magis.js sin sondear
+    el portal. Si el perfil actual ya coincide, no escribe nada."""
+    from datetime import date
+    base_cand = Candidate.from_profile(base)
+    same = (
+        cand.apk_ver == base_cand.apk_ver and cand.apk_version == base_cand.apk_version
+        and cand.portal_key == base_cand.portal_key and cand.reserve1 == base_cand.reserve1
+        and cand.app_id == base_cand.app_id and cand.spkg_ver == base_cand.spkg_ver
+        and cand.sys_version == base_cand.sys_version
+        and list(cand.hosts) == list(base_cand.hosts)
+        and cand.registration_host == base_cand.registration_host
+        and cand.registration_key == base_cand.registration_key
+    )
+    print(f"webOS: modo confianza (--confiar-fuente): no se sondea el portal; origen: {source_label}")
+    if same:
+        print("webOS: sin cambios respecto a profile.json; no se escribe")
+        summary_line(f"## ✅ Sin cambios en la fuente webOS (modo confianza)\n"
+                     f"Origen: {source_label}\nEl perfil actual ya coincide; no se toca profile.json.")
+        return 0
+    note = (
+        f"perfil adoptado desde la fuente pública webOS (magis.js) el {date.today().isoformat()} "
+        f"en modo confianza (--confiar-fuente, sin verificar contra el portal; la IP de GitHub "
+        f"está bloqueada con portal100024). apkVer/apkVersion {cand.apk_ver}, appId {cand.app_id}, "
+        f"clave y hosts de la fuente webOS. portalCode {data['portal_code']}."
+    )
+    new_profile = merged_profile(base, cand, note)
+    if "liveColumnId" not in base:
+        new_profile.pop("liveColumnId", None)
+    print(f"webOS: origen {source_label}; sin sondeo al portal (--confiar-fuente)")
+    summary_line(f"## ✅ Perfil actualizado desde la fuente webOS (modo confianza)\n"
+                 f"Origen: {source_label}\n- apkVer={cand.apk_ver} appId={cand.app_id} "
+                 f"clave={cand.portal_key[:8]}… hosts={len(cand.hosts)}")
+    if args.dry_run:
+        print("--dry-run: no se escribe profile.json")
+        print(json.dumps(new_profile, indent=2, ensure_ascii=False))
+    else:
+        with open(args.profile, "w", encoding="utf-8") as f:
+            json.dump(new_profile, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"escrito {args.profile}")
+    return 0
+
+
 def merged_profile(base: dict, winner: Candidate, note: str) -> dict:
     new = winner.to_profile(note)
     old_keys = [base.get("portalKey")] + list(base.get("portalKeys") or [])
@@ -447,6 +459,10 @@ def main() -> int:
     ap.add_argument("--force-download", action="store_true",
                     help="descargar aunque el md5/huella no haya cambiado (reintento manual)")
     ap.add_argument("--dry-run", action="store_true", help="no escribir profile.json ni state.json")
+    ap.add_argument("--confiar-fuente", action="store_true",
+                    help="solo con --source webos: adoptar los datos de la fuente pública "
+                         "sin sondear el portal (modo confianza; el workflow de GitHub lo usa "
+                         "porque su IP está bloqueada con portal100024).")
     args = ap.parse_args()
 
     with open(args.profile, encoding="utf-8") as f:
@@ -461,7 +477,11 @@ def main() -> int:
 
     if args.market:
         args.source = "market"
+    if args.confiar_fuente and args.source != "webos":
+        print("error: --confiar-fuente solo es válido con --source webos")
+        return 2
     apk_path, source_label, market_entry, mihogar_entry = None, "", None, None
+    webos_cand = None
     tmpdir = tempfile.mkdtemp(prefix="xuper-apk-")
 
     if args.apk:
@@ -500,32 +520,41 @@ def main() -> int:
         mihogar_entry = {**now, "md5": md5}
         source_label = f"mihogar ultima.apk (md5 {md5}, etag {now.get('etag')})"
     elif args.source == "webos":  # fuente pública webOS (magis.js)
-        webos_data = _fetch_webos_data()
-        if not webos_data:
-            summary_line("## ⚠️ webOS: no se pudieron obtener datos\nNo se pudo extraer la fuente pública webOS.\n\n"
-                         "No se ha tocado profile.json.")
-            return 0
-        # Usar los datos webOS como candidatos directamente
-        # Construir un Candidate con los datos extraídos
-        from portal_client import Candidate
+        try:
+            webos_data = _fetch_webos_data()
+        except WebosSourceError as e:
+            print(f"webOS: ABORTA: {e}")
+            summary_line(f"## ⚠️ Fuente webOS inválida o inalcanzable\n{e}\n\n"
+                         "No se publica nada y no se ha tocado profile.json.")
+            return 1
+        print(f"webOS: fuente {WEBOS_RAW_URL}")
+        print(f"webOS: datos extraídos - key={webos_data['portal_key'][:8]}… "
+              f"hosts={len(webos_data['hosts'])} apkVer={webos_data['apk_version']} "
+              f"appId={webos_data['app_id']} portalCode={webos_data['portal_code']} "
+              f"sal={webos_data['client_meta_salt']}")
+        hosts = webos_data["hosts"]
+        reg_host = base.get("registrationHost") or ""
+        if reg_host not in hosts:
+            reg_host = hosts[0]
         webos_cand = Candidate(
-            apk_ver=webos_data.get("apk_version"),
-            apk_version=webos_data.get("apk_version"),
+            apk_ver=webos_data["apk_version"],
+            apk_version=webos_data["apk_version"],
             portal_key=webos_data["portal_key"],
-            reserve1="",
-            app_id="com.android.msandroid",  # appId por defecto de webOS
-            spkg_ver=webos_data.get("spkg_ver"),
-            sys_version=webos_data.get("spkg_ver"),
-            hosts=webos_data.get("hosts", []),
-            registration_host=webos_data.get("portal_key"),
+            reserve1=webos_data.get("reserve1") or Candidate.reserve1,
+            app_id=webos_data["app_id"],
+            spkg_ver=webos_data["spkg_ver"],
+            sys_version=webos_data["spkg_ver"],
+            hosts=hosts,
+            registration_host=reg_host,
             registration_key=webos_data["portal_key"],
-            live_column_id=""
+            live_column_id=int(base.get("liveColumnId") or 76182),
         )
-        # Construir candidates list con este único candidato
-        cands = [webos_cand]
-        source_label = f"webOS pública KEY={webos_data['portal_key'][:8]}… hosts={len(webos_data.get('hosts', []))} portalCode={webos_data.get('portal_code')}"
+        source_label = (f"webOS pública magis.js (KEY={webos_data['portal_key'][:8]}…, "
+                        f"hosts={len(hosts)}, portalCode={webos_data['portal_code']})")
         print(f"webOS: candidato único creado - clave={webos_data['portal_key'][:8]}… "
-              f"build={webos_data.get('apk_version')} hosts={webos_data.get('hosts')}")
+              f"build={webos_data['apk_version']} hosts={hosts}")
+        if args.confiar_fuente:
+            return apply_trusted_webos(base, webos_cand, webos_data, source_label, args)
     else:
         # market o auto: usar misma lógica de adquisición que --fallback-market
         if args.source == "market" or (args.source == "auto" and not args.fallback_market):
@@ -572,16 +601,13 @@ def main() -> int:
         # y source == auto usa Mi Hogar → market si es necesario
 
     fallback_done = False
-    is_webos = source_label and "webOS" in source_label
+    is_webos = webos_cand is not None
+    cands = [webos_cand] if is_webos else []
     builds = []  # Inicializar builds (necesario para el caso webOS)
     while True:
         if is_webos:
-            # Para webOS ya tenemos los candidatos listos, no necesidad de extract_from_apk
-            print(f"webOS: usando candidatos pre-extractados de la fuente pública")
-            # Los candidatos ya fueron creados antes de este bloque
-            # Marcar que ya tenemos material nuevo
-            new_material = True
-            ex = None  # No hay APK para webOS
+            # Sin --confiar-fuente: el candidato webOS se verifica contra el portal.
+            print("webOS: 1 candidato de la fuente pública; se verifica contra el portal")
             break
         print(f"extrayendo candidatos de {source_label}…")
         ex = extract_from_apk(apk_path)
@@ -617,11 +643,7 @@ def main() -> int:
         break
 
     if is_webos:
-        # Para webOS, builds vienen de los datos extraídos, no del APK
-        builds = list(dict.fromkeys(builds or []))
-        retired = set(state.get("retiredKeys") or [])
-        cands = build_candidates(base, [], builds, retired=retired)
-        print(f"candidatos: {len(cands)} (sin claves del APK, usando data webOS)")
+        print(f"candidatos: {len(cands)} (webOS, fuente pública)")
     else:
         builds = list(ex.builds)
         if (mihogar_entry is not None or source_label.startswith("mihogar")

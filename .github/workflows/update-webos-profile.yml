@@ -30,7 +30,7 @@ jobs:
         id: update
         run: |
           set +e
-          python scripts/actualizar_perfil.py --source webos
+          python scripts/actualizar_perfil.py --source webos --confiar-fuente
           rc=$?
           set -e
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
@@ -63,7 +63,9 @@ jobs:
           git commit -F - <<'EOF'
           🤖 Actualizar perfil webOS
 
-          Perfil verificado contra el portal desde la fuente pública webOS.
+          Perfil actualizado desde la fuente pública webOS en modo confianza
+          (--confiar-fuente): los datos de magis.js se publican sin sondear el
+          portal porque la IP de GitHub está bloqueada con portal100024.
 
           🤖 Generated with Freebuff
           Co-Authored-By: Freebuff <noreply@freebuff.com>

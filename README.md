@@ -5,11 +5,34 @@ Perfil de conexión Xuper (build + clave vigentes), publicado en
 al arrancar y ante un `portal200001`, y solo adoptan combinaciones que el
 portal acepta.
 
-## Automatización local (Windows)
+## Automatización
 
-La actualización corre en el PC, no en GitHub Actions: el runner de GitHub
-queda bloqueado por región (`portal100024`). Los workflows programados se
-retiraron.
+Hay dos caminos:
+
+- **GitHub Actions** (`.github/workflows/update-webos-profile.yml`): corre cada
+  hora y en manual (`workflow_dispatch`). Ejecuta
+  `python scripts/actualizar_perfil.py --source webos --confiar-fuente`. Si
+  `profile.json` cambia, hace commit y push a `main`; si no cambia, no commitea.
+- **Local (Windows)**: verifica contra el portal de verdad (ver abajo).
+
+### Modo de confianza (`--confiar-fuente`)
+
+La fuente pública webOS (`magis.js` del repo
+`cristianco7/XUPER-HYDRA-PORT-WEBOS`) trae los 10 hosts, `portalCode=masnew`,
+`appId=com.android.msandroid`, `apkVer=49920`, la clave y la sal
+(`CLIENT_META_SALT`). El script exige todos esos datos; si falta algo o no
+coincide, aborta con un mensaje claro y no publica nada.
+
+El workflow de GitHub usa `--confiar-fuente` porque la IP del runner de GitHub
+está bloqueada por región: el portal responde `portal100024` siempre. En este
+modo el script escribe `profile.json` con los datos extraídos de la fuente
+pública **sin sondear el portal**, en el formato actual del archivo, deja el
+origen en el log y no escribe ni commitea si no hay cambios.
+
+`--confiar-fuente` solo es válido junto con `--source webos`. El uso local sin
+la opción sigue verificando contra el portal como siempre.
+
+### Local (Windows)
 
 - **`actualizar_local.py`**: ejecuta
   `scripts/actualizar_perfil.py --source mihogar --fallback-market` y muestra
