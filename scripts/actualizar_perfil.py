@@ -379,6 +379,99 @@ def verify_incumbent(base: dict, cache: dict | None = None
     return ok, cand, res
 
 
+def webos_candidate_from_data(base: dict, data: dict) -> Candidate:
+    """Construye el Candidate webOS con los datos validados de magis.js."""
+    hosts = data["hosts"]
+    reg_host = base.get("registrationHost") or ""
+    if reg_host not in hosts:
+        reg_host = hosts[0]
+    return Candidate(
+        apk_ver=data["apk_version"],
+        apk_version=data["apk_version"],
+        portal_key=data["portal_key"],
+        reserve1=data.get("reserve1") or Candidate.reserve1,
+        app_id=data["app_id"],
+        spkg_ver=data["spkg_ver"],
+        sys_version=data["spkg_ver"],
+        hosts=hosts,
+        registration_host=reg_host,
+        registration_key=data["portal_key"],
+        live_column_id=int(base.get("liveColumnId") or 76182),
+    )
+
+
+def webos_label(data: dict) -> str:
+    return (f"webOS pública magis.js (KEY={data['portal_key'][:8]}…, "
+            f"hosts={len(data['hosts'])}, portalCode={data['portal_code']})")
+
+
+def load_webos_backup(base: dict) -> tuple[Candidate, dict, str] | None:
+    """Baja y valida magis.js para el respaldo local. Nunca lanza: si falla,
+    lo registra en el log y devuelve None para seguir el flujo normal."""
+    try:
+        data = _fetch_webos_data()
+    except WebosSourceError as e:
+        print(f"webOS respaldo: no disponible ({e}); se sigue con el flujo normal")
+        return None
+    return webos_candidate_from_data(base, data), data, webos_label(data)
+
+
+def try_webos_backup(base: dict, state: dict, args, cache: dict | None = None,
+                     market_entry=None, mihogar_entry=None) -> int | None:
+    """Respaldo local: cuando Mi Hogar (y market) no aportan material nuevo o
+    fallan, prueba el candidato de la fuente webOS contra el portal.
+
+    Solo publica si el portal lo valida y aporta clave, build o hosts nuevos
+    respecto al perfil actual. Devuelve 0 si publicó; None si no aplica o falla
+    (quien llama sigue con su comportamiento actual)."""
+    loaded = load_webos_backup(base)
+    if loaded is None:
+        return None
+    cand, data, label = loaded
+    base_cand = Candidate.from_profile(base)
+    new_info = (
+        cand.portal_key != base_cand.portal_key
+        or cand.apk_ver != base_cand.apk_ver
+        or cand.apk_version != base_cand.apk_version
+        or list(cand.hosts) != list(base_cand.hosts)
+    )
+    print(f"webOS respaldo: candidato KEY={cand.portal_key[:8]}… build={cand.apk_ver} "
+          f"hosts={len(cand.hosts)} portalCode={data['portal_code']}")
+    if not new_info:
+        print("webOS respaldo: no aporta clave, build ni hosts nuevos respecto al perfil; "
+              "no se prueba")
+        return None
+    winner, res, errors, infos = verify_candidates(
+        [cand], cache=cache if cache is not None else {})
+    if winner is None:
+        print("webOS respaldo: el portal no validó el candidato; se sigue con el flujo normal")
+        for e in errors[:3]:
+            print(f"  {e}")
+        return None
+    note = (
+        f"perfil verificado contra el portal el {__import__('datetime').date.today().isoformat()}: "
+        f"v3/snToken, v8/active, getSlbInfo, getLiveData ({res.get('channels')} canales) y "
+        f"stream responden. Fuente: {label} (respaldo local webOS); "
+        f"extracción automática (webos_source.py)."
+    )
+    new_profile = merged_profile(base, winner, note)
+    summary_line(f"## ✅ Perfil actualizado desde el respaldo webOS\nFuente: {label}\n"
+                 f"- apkVer={winner.apk_ver} appId={winner.app_id} clave={winner.portal_key[:8]}…\n"
+                 f"- canales={res.get('channels')} portalCode={res.get('portalCode')}")
+    print(f"webOS respaldo: portal validó el candidato ({res.get('channels')} canales)")
+    if args.dry_run:
+        print("--dry-run: no se escribe profile.json")
+        print(json.dumps(new_profile, indent=2, ensure_ascii=False))
+    else:
+        with open(args.profile, "w", encoding="utf-8") as f:
+            json.dump(new_profile, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"escrito {args.profile}")
+    add_retired_keys(state, infos)
+    record_state(state, args, market_entry, mihogar_entry, "verificado", advance=True)
+    return 0
+
+
 def apply_trusted_webos(base: dict, cand: Candidate, data: dict, source_label: str,
                         args) -> int:
     """Modo confianza (--confiar-fuente): publica los datos de magis.js sin sondear
@@ -495,6 +588,9 @@ def main() -> int:
             now = mihogar_probe(args.mihogar_url)
         except Exception as e:
             print(f"mihogar: HEAD falló ({e})")
+            rc = try_webos_backup(base, state, args)
+            if rc is not None:
+                return rc
             summary_line(f"## ⚠️ Mi Hogar inalcanzable\nHEAD a {args.mihogar_url}: {e}\n\n"
                          "Fallo pasajero de red: se reintentará en el próximo run.")
             return 3
@@ -510,6 +606,9 @@ def main() -> int:
         retry_pending = seen.get("status") in ("sin_verificar", "pendiente_reintento")
         if not mihogar_changed(seen, now) and not args.force_download and not retry_pending:
             print(f"mihogar: sin cambios (etag={now.get('etag')}, len={now.get('length')})")
+            rc = try_webos_backup(base, state, args)
+            if rc is not None:
+                return rc
             summary_line("## Actualización de perfil\nSin cambios en Mi Hogar (ultima.apk); nada que hacer.")
             return 0
         if retry_pending and not mihogar_changed(seen, now):
@@ -532,27 +631,10 @@ def main() -> int:
               f"hosts={len(webos_data['hosts'])} apkVer={webos_data['apk_version']} "
               f"appId={webos_data['app_id']} portalCode={webos_data['portal_code']} "
               f"sal={webos_data['client_meta_salt']}")
-        hosts = webos_data["hosts"]
-        reg_host = base.get("registrationHost") or ""
-        if reg_host not in hosts:
-            reg_host = hosts[0]
-        webos_cand = Candidate(
-            apk_ver=webos_data["apk_version"],
-            apk_version=webos_data["apk_version"],
-            portal_key=webos_data["portal_key"],
-            reserve1=webos_data.get("reserve1") or Candidate.reserve1,
-            app_id=webos_data["app_id"],
-            spkg_ver=webos_data["spkg_ver"],
-            sys_version=webos_data["spkg_ver"],
-            hosts=hosts,
-            registration_host=reg_host,
-            registration_key=webos_data["portal_key"],
-            live_column_id=int(base.get("liveColumnId") or 76182),
-        )
-        source_label = (f"webOS pública magis.js (KEY={webos_data['portal_key'][:8]}…, "
-                        f"hosts={len(hosts)}, portalCode={webos_data['portal_code']})")
+        webos_cand = webos_candidate_from_data(base, webos_data)
+        source_label = webos_label(webos_data)
         print(f"webOS: candidato único creado - clave={webos_data['portal_key'][:8]}… "
-              f"build={webos_data['apk_version']} hosts={hosts}")
+              f"build={webos_data['apk_version']} hosts={webos_data['hosts']}")
         if args.confiar_fuente:
             return apply_trusted_webos(base, webos_cand, webos_data, source_label, args)
     else:
@@ -591,8 +673,13 @@ def main() -> int:
                 got = acquire_market(state, args, tmpdir)
                 if got:
                     apk_path, source_label, market_entry = got
+                elif apk_path:
+                    print("market: sin cambios; se usa el APK de Mi Hogar")
                 else:
-                    summary_line("## Actualización de perfil\nSin cambios en market; nada que hacer.")
+                    rc = try_webos_backup(base, state, args)
+                    if rc is not None:
+                        return rc
+                    summary_line("## Actualización de perfil\nSin cambios en Mi Hogar ni en market; nada que hacer.")
                     return 0
             else:
                 # Mi Hogar tiene material, usarlo
@@ -634,6 +721,11 @@ def main() -> int:
             else:
                 reason = ("Las claves extraídas ya son conocidas o están retiradas: "
                           + ", ".join(f"{k[:8]}…" for k in ex.keys))
+            print("APK sin material nuevo; probando el respaldo de la fuente webOS…")
+            rc = try_webos_backup(base, state, args, market_entry=market_entry,
+                                  mihogar_entry=mihogar_entry)
+            if rc is not None:
+                return rc
             summary_line(f"## ⚠️ APK sin material nuevo\nFuente: {source_label}\n"
                          f"- {reason}\n- builds extraídos: {ex.builds or 'ninguno'}\n\n"
                          "No se ha tocado profile.json. Si el APK está empaquetado, toca el "

@@ -32,6 +32,22 @@ origen en el log y no escribe ni commitea si no hay cambios.
 `--confiar-fuente` solo es válido junto con `--source webos`. El uso local sin
 la opción sigue verificando contra el portal como siempre.
 
+### Respaldo local con la fuente webOS
+
+En el uso local sin `--confiar-fuente` (`--source mihogar` o
+`--source auto --fallback-market`, que es como corre el actualizador local), el
+script mantiene el orden Mi Hogar → market. Si Mi Hogar no trae material nuevo
+(misma clave y mismos hosts que el perfil actual), no cambia o falla, y el
+market tampoco aporta nada, prueba como **respaldo** el candidato de la fuente
+pública webOS (`magis.js`) con el helper compartido.
+
+Ese candidato se verifica contra el portal igual que cualquier otro. Solo se
+publica si el portal lo valida y aporta algo nuevo: clave, build o hosts
+distintos a los del perfil actual. Si la fuente webOS no baja o no se puede
+extraer, se registra en el log y el script sigue su comportamiento normal. El
+modo `--source webos --confiar-fuente` y el workflow no cambian: no sondean el
+portal.
+
 ### Local (Windows)
 
 - **`actualizar_local.py`**: ejecuta

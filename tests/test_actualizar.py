@@ -278,7 +278,11 @@ def test_mihogar_head_failure_is_transient(tmp_path, monkeypatch, capsys):
     def boom(url):
         raise OSError("sin red")
 
+    def no_webos(*a, **kw):
+        raise ap.WebosSourceError("sin fuente")
+
     monkeypatch.setattr(ap, "mihogar_probe", boom)
+    monkeypatch.setattr(ap, "fetch_webos_data", no_webos)
     monkeypatch.setattr(sys, "argv", ["actualizar_perfil.py", "--profile", str(profile),
                                       "--state", str(state), "--source", "mihogar"])
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
@@ -297,6 +301,10 @@ def test_main_reports_no_new_material_without_probing(tmp_path, monkeypatch, cap
         zf.writestr("classes.dex", dex)
         zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00\x00\x00\x00\x00")
 
+    def no_webos(*a, **kw):
+        raise ap.WebosSourceError("sin fuente")
+
+    monkeypatch.setattr(ap, "fetch_webos_data", no_webos)
     monkeypatch.setattr(sys, "argv", ["actualizar_perfil.py", "--apk", str(apk),
                                       "--profile", str(profile), "--state", str(state)])
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
